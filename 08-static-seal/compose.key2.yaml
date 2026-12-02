@@ -1,0 +1,5 @@
+# 9절 교체 완료용. bao의 설정 파일만 server-key2.hcl로 바꾼다.
+services:
+  bao:
+    volumes:
+      - ./server-key2.hcl:/openbao/config/server.hcl:ro

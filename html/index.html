@@ -1,0 +1,172 @@
+<!doctype html>
+<html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="color-scheme" content="light"><title>OpenBao 스터디 | OpenBao 스터디</title>
+<link rel="stylesheet" href="../assets/book.css"><script src="search-index.js" defer></script><script src="../assets/book.js" defer></script></head>
+<body><a class="skip" href="#content">본문으로 건너뛰기</a>
+<header class="topbar"><button id="menu-toggle" type="button" aria-expanded="false" aria-controls="book-nav">목차</button><a class="brand" href="index.html">OpenBao <span>스터디</span></a><span class="edition">2.7.2 실습 노트</span><button id="search-open" type="button">검색 <kbd>/</kbd></button></header>
+<div class="book-layout"><nav id="book-nav" aria-label="책 전체 목차"><p class="book-caption">키 관리 서비스를 앱에 연결하기</p><a href="index.html" aria-current="page">OpenBao 스터디</a><p class="nav-group">처음 시작하기</p><a href="00-setup.html">00. 실습 준비</a><a href="01-dev-server.html">01. dev 서버로 KV v2 익히기</a><a href="02-server-and-unseal.html">02. 서버 모드에서 초기화와 봉인 해제</a><p class="nav-group">앱에 전달하기</p><a href="03-policies-and-tokens.html">03. 정책과 토큰</a><a href="04-approle.html">04. AppRole로 서비스 인증하기</a><a href="05-agent.html">05. Agent로 비밀값을 파일로 전달하기</a><p class="nav-group">연결과 운영</p><a href="06-tls-listener.html">06. TLS 리스너</a><a href="07-unix-socket.html">07. Unix 소켓으로 API 노출 줄이기</a><a href="08-static-seal.html">08. static seal로 자동 해제하기</a><a href="09-operations.html">09. 운영 기초</a><a href="10-single-server.html">10. 단일 서버 종합 실습</a><p class="nav-group">찾아보기</p><a href="appendix-glossary.html">용어 정리</a><a href="appendix-openbao-2.7.2-notes.html">OpenBao 2.7.2에서 확인한 동작</a><a href="appendix-troubleshooting.html">문제 해결</a><p class="nav-group">문서 관리</p><a href="docs-authoring.html">문서와 HTML 책 관리</a><a href="docs-verification.html">문서 개정과 검증 기록</a><a class="source-link" href="../README.md">Markdown 원문</a></nav>
+<main id="content"><div class="reading-meta">개인 학습 프로젝트 · OpenBao 2.7.2 <a href="../README.md">이 장의 원문</a></div><article><h1 id="openbao-스터디">OpenBao 스터디</h1>
+<p>OpenBao 같은 키 관리 서비스를 애플리케이션에 접목하기 위한 개인 학습 프로젝트다. DB 비밀번호를 어디에 보관하고, 어떤 앱에 허용하며, 재부팅하거나 값을 바꿨을 때 어떻게 다시 전달할지 직접 실험한다. Docker로 서버 한 대 규모의 환경을 만들고, 가짜 DB 비밀번호 하나가 저장소에서 앱의 설정 파일까지 이동하는 과정을 따라간다.</p>
+<p>OpenBao를 처음 접하는 개발자를 위해 개념, 명령의 역할, 실행 위치, 결과를 읽는 방법을 함께 적었다. Docker와 PowerShell의 기초만 알아도 시작할 수 있도록 공통 명령은 00장에서 풀어 설명한다. 여기서 말하는 키 관리에는 비밀번호·토큰 같은 비밀값의 관리와, 그 저장소를 암호화하는 키의 관리가 함께 포함된다. 실제 DB와 연결하는 앱이나 완성된 운영 배포 패키지를 만드는 단계는 다루지 않는다.</p>
+<p><strong>책처럼 읽으려면 <a href="index.html">HTML 첫 페이지</a>를 연다.</strong> 파일을 내려받은 뒤에도 목차·검색·이전/다음 장 이동을 사용할 수 있다. Markdown으로 읽으려면 아래 학습 순서에서 00장으로 들어간다.</p>
+<p>모든 실습은 OpenBao 2.7.2(<code>openbao/openbao:2.7.2</code>)를 기준으로 한다. 기존 실습 기록은 2026-11-09 Windows의 Docker Desktop(Engine 29.8.2, Compose v5.6.0)에서 각 장을 실행한 결과다. 2026-11-12에는 학습 설명과 HTML을 보강하고 웹 UI 화면을 새로 촬영했다. 이번 개정의 재검증 범위는 <a href="docs-verification.html">문서 관리와 검증 기록</a>에 구분해 두었다. 다른 버전에서는 출력이나 기본값이 다를 수 있다.</p>
+<h2 id="1-학습-순서">1. 학습 순서</h2>
+<div class="table-scroll" tabindex="0" role="region" aria-label="가로로 스크롤할 수 있는 표"><table>
+<thead>
+<tr>
+<th>장</th>
+<th>해 볼 것</th>
+<th>서버</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><a href="00-setup.html">00 준비</a></td>
+<td>비밀번호·토큰·해제 키 구분하기, Docker와 명령 읽는 법</td>
+<td>-</td>
+</tr>
+<tr>
+<td><a href="01-dev-server.html">01 dev 서버</a></td>
+<td>비밀번호 저장하기, 이전 값 꺼내기, 웹 화면과 API로 확인하기</td>
+<td>dev</td>
+</tr>
+<tr>
+<td><a href="02-server-and-unseal.html">02 서버 모드와 봉인 해제</a></td>
+<td>디스크에 데이터 남기기, 키 조각을 모아 서버 열기</td>
+<td>서버</td>
+</tr>
+<tr>
+<td><a href="03-policies-and-tokens.html">03 정책과 토큰</a></td>
+<td>읽기만 허용하기, 토큰의 수명과 폐기 시험하기</td>
+<td>dev</td>
+</tr>
+<tr>
+<td><a href="04-approle.html">04 AppRole</a></td>
+<td>사람 대신 서비스가 로그인하기, 일회용 인증 자료 전달하기</td>
+<td>dev</td>
+</tr>
+<tr>
+<td><a href="05-agent.html">05 Agent로 파일 전달</a></td>
+<td>앱 대신 로그인해 설정 파일 만들기, 새 값을 앱에 반영하기</td>
+<td>dev</td>
+</tr>
+<tr>
+<td><a href="06-tls-listener.html">06 TLS 리스너</a></td>
+<td>실습용 CA와 인증서, 검증 실패와 성공</td>
+<td>서버</td>
+</tr>
+<tr>
+<td><a href="07-unix-socket.html">07 Unix 소켓 API</a></td>
+<td>소켓 권한으로 접속 사용자 나누기, TCP 노출 줄이기</td>
+<td>서버</td>
+</tr>
+<tr>
+<td><a href="08-static-seal.html">08 static seal 자동 해제</a></td>
+<td>복구 키, 틀린 키와 키 분실, 키 교체</td>
+<td>서버</td>
+</tr>
+<tr>
+<td><a href="09-operations.html">09 운영 기초</a></td>
+<td>감사 로그, 스냅샷 복원, 키 교체, 관리자 경로와 root 재발급</td>
+<td>서버</td>
+</tr>
+<tr>
+<td><a href="10-single-server.html">10 단일 서버 종합 실습</a></td>
+<td>소켓, 일회성 Agent, 앱을 묶은 기동 절차와 재부팅 훈련</td>
+<td>서버</td>
+</tr>
+</tbody>
+</table></div>
+<p>01·03·04·05장은 정책과 인증 흐름에 집중하려고 dev 서버를 쓰고, 나머지 장은 Raft 저장소를 쓰는 서버 모드로 실습한다. 개념은 앞 장에서 이어지지만 서버와 데이터는 장마다 새로 만든다. 앞 장의 토큰이나 키를 다음 장에서 재사용하지 않는다. 10장은 02·05·07·09장을 묶은 종합 실습이다.</p>
+<h2 id="2-실습-방식">2. 실습 방식</h2>
+<h3 id="웹-화면과-셸을-함께-쓰려면">웹 화면과 셸을 함께 쓰려면</h3>
+<p>브라우저에서 정책을 만들고 셸에서 그 이름을 조회해 보자. 같은 장의 OpenBao 서버에 접속하면 두 곳에서 같은 데이터를 다룬다. 로그인은 각각 해야 한다. 값을 두 번 저장하면 KV 버전도 두 번 올라가므로, 각 장에서 쓰기는 웹과 셸 중 한 곳에서 하고 다른 쪽에서 결과를 확인한다.</p>
+<div class="table-scroll" tabindex="0" role="region" aria-label="가로로 스크롤할 수 있는 표"><table>
+<thead>
+<tr>
+<th>시작할 장</th>
+<th>웹에서 해 볼 일</th>
+<th>셸에서 대조할 결과</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><a href="01-dev-server.html">01 · KV</a></td>
+<td>기본 포트 8200에서 비밀 생성과 새 버전 저장</td>
+<td>버전 1과 2의 필드 값</td>
+</tr>
+<tr>
+<td><a href="02-server-and-unseal.html">02 · 봉인 해제</a></td>
+<td>첫 기동 전에 웹 설정 선택. 18202에서 초기화와 키 조각 제출</td>
+<td>첫 제출 뒤 진행률 1/2, 두 번째 제출 뒤 <code>Sealed false</code></td>
+</tr>
+<tr>
+<td><a href="03-policies-and-tokens.html#브라우저와-셸을-같은-서버에-연결하기">03 · 정책과 토큰</a></td>
+<td>실행 중인 서버에 18203으로 접속해 읽기 정책과 토큰 만들기</td>
+<td>같은 토큰으로 허용된 경로 읽기와 쓰기 거부</td>
+</tr>
+<tr>
+<td><a href="04-approle.html">04 · AppRole</a></td>
+<td>18204에서 인증 방식 활성화, 역할 설정과 로그인</td>
+<td>역할의 정책·수명, 일회용 secret-id의 재사용 거부</td>
+</tr>
+<tr>
+<td><a href="05-agent.html">05 · Agent</a></td>
+<td>18205에서 앱에 전달할 KV 값을 갱신</td>
+<td>Agent가 쓴 파일과 앱이 읽은 버전</td>
+</tr>
+<tr>
+<td><a href="08-static-seal.html">08 · 자동 해제</a>, <a href="09-operations.html">09 · 운영</a></td>
+<td>첫 기동 전에 웹 설정 선택. 18208에서 자동 해제 뒤 KV 확인, 18209에서 백업과 복원</td>
+<td>서버 상태, 복원한 값, 감사 로그의 요청 경로</td>
+</tr>
+<tr>
+<td><a href="06-tls-listener.html">06 · TLS</a>, <a href="07-unix-socket.html">07 · 소켓</a>, <a href="10-single-server.html">10 · 종합</a></td>
+<td>본문에 연결한 앞 장의 웹 실습에서 대응하는 개념 복습</td>
+<td>해당 장의 클라이언트에서 인증서 검증·소켓 접근·앱 파일 로드를 관찰</td>
+</tr>
+</tbody>
+</table></div>
+<p>정책과 토큰부터 공부한다면 <a href="03-policies-and-tokens.html#4-정책을-붙인-토큰-만들기">03장 토큰 발급</a>부터 펼쳐 보자. 관리자 창의 발급 응답, 비공개 창의 조회 성공과 403, 갱신 뒤 남은 시간을 사진으로 대조할 수 있다. 보충 사진은 본문의 펼침 항목에 있고, HTML에서는 그림을 누르면 원본이 열린다.</p>
+<p>주소는 각 장의 준비 절에서 웹 접속을 켠 뒤 사용한다. 실행 중인 04장에 웹만 추가하고 싶다면 04장 2절의 <code>web-ui</code> 두 줄부터 따라가면 된다. 00장의 <a href="00-setup.html#3-명령-표기">명령 표기</a>에서는 PowerShell, 컨테이너 셸, 웹 콘솔의 입력 자리를 설명한다.</p>
+<p>각 장 폴더에는 그 장의 <code>compose.yaml</code>과 설정 파일이 있다. 그 폴더에서 명령을 실행한다. 장을 마쳤고 보존할 데이터가 없으면 해당 장의 정리 절에 따라 <code>docker compose down -v</code>로 컨테이너와 저장 데이터를 함께 지운다. 이 명령은 실습을 처음부터 다시 할 때도 쓴다. 이어서 실습할 상태를 보존하려면 <code>-v</code>로 볼륨을 지우지 말고 해당 장의 중지·재시작 설명을 따른다. Compose 파일의 <code>name: openbao-study-NN</code>은 장마다 자원을 구분하는 이름이다. 같은 장을 두 폴더에서 동시에 실행하면 이름이 겹칠 수 있으므로 한 번에 한 실습만 진행한다.</p>
+<p>명령은 코드 블록의 언어로 실행 위치를 구분한다. <code>powershell</code>은 호스트에서, <code>sh</code>는 <code>docker compose exec &lt;서비스&gt; sh</code>로 들어간 컨테이너 안에서 실행한다. 자세한 규칙은 <a href="00-setup.html">00장</a>에 있다.</p>
+<p>비밀값 자리에는 <code>not-a-real-secret-v1</code>처럼 가짜임이 분명한 값만 쓴다. 해제 키와 root 토큰도 그 장에서만 쓴다. 서버 데이터를 삭제해도 따로 적어 둔 키·토큰 메모까지 지워지지는 않으므로 메모는 직접 정리한다.</p>
+<h2 id="3-272에서-특히-주의할-점">3. 2.7.2에서 특히 주의할 점</h2>
+<p>처음 읽을 때는 00장부터 진행하면 된다. 아래 항목은 해당 장에서 직접 다루며, 다른 버전의 자료와 비교할 때 찾기 쉽도록 모았다. 자세한 근거는 <a href="appendix-openbao-2.7.2-notes.html">2.7.2에서 확인한 동작</a>에 있다.</p>
+<ul>
+<li>Unix 소켓 리스너의 권한은 <code>socket_mode</code>, <code>socket_user</code>, <code>socket_group</code>을 모두 적어야 적용된다(07장).</li>
+<li>Raft 저장소를 쓰면 Unix 리스너만으로는 해제할 수 없고 TCP 클러스터 리스너가 필요하다(07장).</li>
+<li>감사 장치는 API로 추가할 수 없고 설정 파일로 선언한다(09장).</li>
+<li>root 토큰을 폐기하기 전에 관리자 로그인 경로를 만들어 둬야 한다. 인증 없는 root 재발급 엔드포인트는 기본으로 꺼져 있다(09장).</li>
+<li>일회성 Agent가 끝나도 받은 토큰은 서버에 남으므로 직접 회수한다(05·10장).</li>
+</ul>
+<h2 id="4-부록">4. 부록</h2>
+<ul>
+<li><a href="appendix-glossary.html">용어 정리</a></li>
+<li><a href="appendix-openbao-2.7.2-notes.html">2.7.2에서 확인한 동작</a></li>
+<li><a href="appendix-troubleshooting.html">문제 해결</a></li>
+</ul>
+<h2 id="5-참고-자료">5. 참고 자료</h2>
+<ul>
+<li><a href="https://openbao.org/docs/">OpenBao 공식 문서</a></li>
+<li><a href="https://github.com/openbao/openbao/tree/9e0a0d3c3504a0a00b45e61355afac5e35c78379">OpenBao 2.7.2 소스(고정 커밋 9e0a0d3c)</a></li>
+</ul>
+<h2 id="6-문서를-고칠-때">6. 문서를 고칠 때</h2>
+<p>Markdown이 원문이고 <code>html/</code>은 같은 원문에서 생성한다. <a href="docs-authoring.html">HTML 빌드 안내</a>에 설치·빌드·검사 방법과 그림·스크린샷의 출처를 정리했다.</p></article><nav class="pager" aria-label="장 이동"><a class="next" href="00-setup.html"><small>다음</small>00. 실습 준비</a></nav><footer>명령은 표시된 실행 위치에서 한 단계씩 진행한다. 출력의 시각·해시·IP는 환경에 따라 달라질 수 있다.</footer></main>
+<aside class="chapter-toc" aria-label="이 장의 목차"><p>이 장에서</p><div class="toc">
+<ul>
+<li><a href="#1-학습-순서">1. 학습 순서</a></li>
+<li><a href="#2-실습-방식">2. 실습 방식</a><ul>
+<li><a href="#웹-화면과-셸을-함께-쓰려면">웹 화면과 셸을 함께 쓰려면</a></li>
+</ul>
+</li>
+<li><a href="#3-272에서-특히-주의할-점">3. 2.7.2에서 특히 주의할 점</a></li>
+<li><a href="#4-부록">4. 부록</a></li>
+<li><a href="#5-참고-자료">5. 참고 자료</a></li>
+<li><a href="#6-문서를-고칠-때">6. 문서를 고칠 때</a></li>
+</ul>
+</div>
+</aside></div>
+<dialog id="search-dialog" aria-labelledby="search-title"><div class="search-heading"><h2 id="search-title">책 전체에서 찾기</h2><button id="search-close" type="button" aria-label="검색 닫기">닫기</button></div><label for="search-input">명령, 용어, 오류 메시지</label><input id="search-input" type="search" autocomplete="off" placeholder="예: secret-id, 봉인, permission denied"><p id="search-status" role="status">두 글자 이상 입력한다.</p><ol id="search-results"></ol></dialog>
+</body></html>

@@ -1,0 +1,5 @@
+# 9절 키 교체용. bao의 설정 파일만 server-rotate.hcl로 바꾼다.
+services:
+  bao:
+    volumes:
+      - ./server-rotate.hcl:/openbao/config/server.hcl:ro

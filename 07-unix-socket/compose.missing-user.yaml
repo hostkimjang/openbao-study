@@ -1,0 +1,5 @@
+# 7절 실험용. bao의 설정 파일만 server-missing-user.hcl로 바꾼다.
+services:
+  bao:
+    volumes:
+      - ./server-missing-user.hcl:/openbao/config/server.hcl:ro

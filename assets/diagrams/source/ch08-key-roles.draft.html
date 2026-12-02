@@ -1,0 +1,221 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1.0">
+<meta name="color-scheme" content="light">
+<meta name="description" content="README와 설정·스크립트를 대조한 개념·설정 기반 그림이며 실제 실행 캡처가 아닙니다.">
+<title>08 · static 키와 복구 키는 역할이 다릅니다</title>
+<style>
+/* engineered-paper theme (cool near-white, one accent, mono labels)
+ * All colors/fonts flow through the :root tokens — tweak tokens, not scattered values. */
+:root {
+  color-scheme: light;
+  --color-paper:   oklch(98.5% 0.004 250);
+  --color-paper-2: oklch(96.5% 0.005 252);
+  --color-rule:    oklch(93% 0.007 255);    /* graph-paper grid */
+  --color-rule-2:  oklch(83% 0.011 255);    /* hairline borders */
+  --color-muted:   oklch(56% 0.013 255);
+  --color-neutral: oklch(46% 0.015 255);    /* neutral edges */
+  --color-ink-2:   oklch(34% 0.018 257);
+  --color-ink:     oklch(24% 0.020 258);
+  --color-accent:  oklch(58% 0.20 256);     /* primary-flow edges, one signal color */
+  --color-graphite:oklch(24% 0.018 260);    /* dark tile for white/light logos */
+  /* group palette A — warm vendor (e.g. Cloudflare/AWS orange). Retune hue per vendor. */
+  --color-g1:      oklch(68% 0.15 55);
+  --color-g1-soft: oklch(78% 0.12 55);
+  --color-g1-ink:  oklch(52% 0.14 50);
+  --color-g1-tint: oklch(96.5% 0.015 60 / .5);
+  /* group palette B — accent-family (repo/tooling groups) */
+  --color-accent-soft: oklch(58% 0.20 256 / .45);
+  --color-accent-tint: oklch(97% 0.012 256 / .5);
+  /* JP glyphs: name JP faces explicitly — bare sans-serif fallback on Linux picks Chinese-variant CJK */
+  --font-display: "Geist", "Hiragino Sans", "Yu Gothic UI", "Noto Sans CJK JP", "Noto Sans JP", ui-sans-serif, system-ui, sans-serif;
+  --font-body: "Hiragino Sans", "Yu Gothic UI", "Noto Sans CJK JP", "Noto Sans JP", ui-sans-serif, system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, "SF Mono", Menlo, monospace;
+  --space-xs: 4px; --space-sm: 8px; --space-md: 16px; --space-lg: 24px; --space-xl: 40px; --space-2xl: 64px;
+  --radius-card: 10px; --radius-tile: 12px;
+  /* translucent veil behind node label text: matches paper on plain canvas, blends into
+     group tints instead of punching an off-color rectangle through them */
+  --color-veil: oklch(98.5% 0.004 250 / .78);
+}
+
+@font-face { font-family:"Geist"; font-style:normal; font-weight:100 900; font-display:swap;
+  src:url(data:font/woff2;base64,%%FONT_DISPLAY%%) format("woff2"); }
+@font-face { font-family:"JetBrains Mono"; font-style:normal; font-weight:100 800; font-display:swap;
+  src:url(data:font/woff2;base64,%%FONT_JBM%%) format("woff2"); }
+/* JetBrains Mono reads cramped at 9.5–11px; open every mono label slightly */
+.kicker, .node .role, .el, .legend, .foot { letter-spacing: 0.04em; }
+* { margin:0; padding:0; box-sizing:border-box; }
+html, body { overflow-x: clip; }
+body { background: var(--color-paper); color: var(--color-ink); font-family: var(--font-body); padding: var(--space-xl) var(--space-lg) var(--space-2xl); }
+.page { width: fit-content; max-width: 100%; margin: 0 auto; }
+
+.head { display:grid; grid-template-columns: 1fr auto; gap: var(--space-lg); align-items:end;
+  padding-bottom: var(--space-md); border-bottom: 1px solid var(--color-rule-2); margin-bottom: var(--space-lg); }
+.kicker { font-family: var(--font-mono); font-size: 11px;
+  color: var(--color-accent); margin-bottom: var(--space-sm); }
+h1 { font-family: var(--font-display); font-weight: 700; font-size: clamp(22px, 4vw, 30px);
+  letter-spacing: -0.005em; line-height: 1.2; }
+.lede { max-width: 300px; font-size: 12px; line-height: 1.7; color: var(--color-neutral); padding-bottom: 2px; }
+@media (max-width: 680px) { .head { grid-template-columns: 1fr; align-items:start; } .lede { max-width:none; } }
+
+.scroller { overflow-x: auto; border: 1px solid var(--color-rule-2); border-radius: var(--radius-card); }
+/* CANVAS SIZE: set width/height here AND on svg.edges AND its viewBox — keep the three in sync */
+.canvas { position: relative; width: 1000px; height: 540px; background: var(--color-paper);
+  background-image:
+    linear-gradient(var(--color-rule) 1px, transparent 1px),
+    linear-gradient(90deg, var(--color-rule) 1px, transparent 1px);
+  background-size: 24px 24px; background-position: -1px -1px; }
+
+.group { position:absolute; border-radius: var(--radius-tile); }
+/* group labels are names like node names (display font), written in the brand's own case.
+   They sit inside the top-left corner, so the border stays unbroken and needs no mask */
+.g-label { position:absolute; top:12px; left:12px; display:flex; align-items:center; gap:6px;
+  font-family: var(--font-display); font-size: 12px; font-weight: 600;
+  color: var(--color-neutral); white-space: nowrap; }
+.g-label img { width: 14px; height: 14px; }
+/* group labels sit on the group's tint, not on a white tile: in the dark theme swap in the brand's own
+   dark-theme logo (lt/dk pair), or give a mark with black parts a white plate */
+.g-label img.dk, .tile img.dk { display:none; }
+[data-theme="dark"] .g-label img.lt, [data-theme="dark"] .tile img.lt { display:none; }
+[data-theme="dark"] .g-label img.dk, [data-theme="dark"] .tile img.dk { display:block; }
+[data-theme="dark"] .g-label img.plate { background:#fff; border-radius:3px; padding:2px; width:18px; height:18px; }
+.group.ga { border:1.5px solid var(--color-g1); background: var(--color-g1-tint); }
+.group.ga-nested { border:1.5px dashed var(--color-g1-soft); }
+.group.gb { border:1.5px solid var(--color-accent-soft); background: var(--color-accent-tint); }
+.group.ga > .g-label, .group.ga-nested > .g-label { color: var(--color-g1-ink); }
+.group.gb > .g-label { color: var(--color-accent); }
+.group.aws { border:1.5px solid var(--color-ink); border-radius:0; }
+.group.aws > .g-label { top:-1.5px; left:-1.5px; gap:8px; color: var(--color-ink); }
+.group.aws > .g-label img { width:30px; height:30px; }
+.group.aws.az > .g-label { top:8px; left:12px; }
+.group.aws.region, .group.aws.az { border-color:#00A4A6; border-style:dashed; }
+.group.aws.vpc { border-color:#8C4FFF; }
+.group.aws.private { border-color:#00A4A6; }
+.group.aws.public { border-color:#7AA116; }
+
+.node { position:absolute; width:132px; text-align:center; }
+.tile { width:60px; height:60px; margin:0 auto; border-radius: var(--radius-tile);
+  background:#fff; border:1px solid var(--color-rule-2); display:grid; place-items:center;
+  box-shadow: 0 1px 2px oklch(24% 0.02 258 / 0.05); transition: border-color .15s cubic-bezier(0.16,1,0.3,1); }
+.node:hover .tile { border-color: var(--color-accent); }
+.tile img { width:34px; height:34px; object-fit:contain; }
+.tile.wide img { width:44px; }                       /* wide-aspect logos */
+.tile.dark { background: var(--color-graphite); border-color: var(--color-graphite); }  /* white/light logos */
+.tile.bare { background:none; border:none; box-shadow:none; }
+.tile.bare img { width:60px; height:60px; }
+.tile.bare.res img { width:44px; height:44px; }
+.node .name { font-family: var(--font-display); font-weight:600; font-size:13px; margin-top: var(--space-sm); letter-spacing:0; }
+.node .role { font-family: var(--font-mono); font-size:9.5px; color: var(--color-muted); margin-top:2px; }
+/* veil behind label spans: crossing edges/grid fade behind text; translucent so it
+   blends into group tints (a solid paper rectangle looks pasted-on inside tinted groups) */
+.node .name span, .node .role span { background: var(--color-veil); backdrop-filter: blur(1.5px);
+  padding: 0 var(--space-xs); border-radius: 3px; -webkit-box-decoration-break: clone; box-decoration-break: clone; }
+
+svg.edges { position:absolute; inset:0; width:1000px; height:540px; pointer-events:none; }
+.e  { stroke: var(--color-accent); stroke-width:1.6; fill:none; }   /* primary flow */
+.n  { stroke: var(--color-neutral); stroke-width:1.4; fill:none; }  /* internal */
+path.aws { stroke: var(--color-ink); stroke-width:1.6; fill:none; }
+.dash { stroke-dasharray:4 5; }                                     /* dev / deploy */
+.el { font-family: var(--font-mono); font-size:10.5px; fill: var(--color-neutral);
+  paint-order: stroke; stroke: var(--color-paper); stroke-width:4px; stroke-linejoin:round; }  /* halo */
+.el.a { fill: var(--color-accent); }
+
+.legend { display:flex; gap: var(--space-lg); align-items:center; margin-top: var(--space-md);
+  font-family: var(--font-mono); font-size:10px; color: var(--color-muted); flex-wrap:wrap; }
+.legend .sw { display:inline-block; width:30px; vertical-align:middle; margin-right:6px;
+  border-top:1.6px solid var(--color-accent); }
+.legend .sw.n { border-color: var(--color-neutral); border-top-width:1.4px; }
+.legend .sw.dash { border-top-style: dashed; }
+
+.foot { margin-top: var(--space-xl); padding-top: var(--space-md); border-top: 1px solid var(--color-rule-2);
+  display:flex; justify-content:space-between; gap: var(--space-md); flex-wrap:wrap;
+  font-family: var(--font-mono); font-size:10px; color: var(--color-muted); }
+.foot a { color: inherit; text-decoration-color: var(--color-rule-2); text-underline-offset: 2px; }
+.foot a:hover { color: var(--color-accent); }
+
+
+/* Adaptation of the retained stack-diagram template for compact Korean study figures.
+   Fixed light paper; all visible labels are at least 16 CSS px. */
+:root {
+  color-scheme:light;
+  --color-paper:#fff; --color-paper-2:#f5f8fb;
+  --color-rule:#eef3f7; --color-rule-2:#c7d4df;
+  --color-muted:#526675; --color-neutral:#526675;
+  --color-ink-2:#334c60; --color-ink:#172c3c;
+  --color-accent:#176c98; --color-accent-soft:#8ebed4;
+  --color-accent-tint:#edf7fc;
+  --color-g1:#ba8b4e; --color-g1-ink:#795626; --color-g1-tint:#fff8eb;
+  --color-success:#276c53; --color-success-tint:#eff8f3;
+  --color-veil:#fff;
+  --font-display:"Geist","Malgun Gothic","Noto Sans KR",sans-serif;
+  --font-body:"Malgun Gothic","Noto Sans KR",sans-serif;
+  --font-mono:"JetBrains Mono","Malgun Gothic","Noto Sans KR",monospace;
+}
+html,body { width:100%; max-width:100%; overflow-x:clip; }
+body { padding:24px 16px 48px; font-size:18px; line-height:1.6; }
+.page { width:802px; max-width:100%; margin:auto; }
+.scroller { width:100%; max-width:100%; overflow-x:auto; overscroll-behavior-x:contain; background:var(--color-paper); }
+.canvas { width:800px; height:var(--canvas-height); background:var(--color-paper); isolation:isolate; }
+svg.edges { width:800px; height:var(--canvas-height); z-index:1; }
+.e { stroke:var(--color-accent); stroke-width:2.2; }
+.n { stroke:var(--color-neutral); stroke-width:2; }
+.el { font-family:var(--font-body); font-size:18px; letter-spacing:0; stroke-width:7px; }
+.diagram-head { position:absolute; left:28px; right:28px; top:20px; }
+.kicker { font-family:var(--font-body); font-size:16px; line-height:24px; letter-spacing:0; margin-bottom:6px; color:var(--color-accent); }
+h1 { font-family:var(--font-display); font-size:28px; line-height:38px; letter-spacing:-.02em; }
+.subtitle { margin-top:6px; font-size:18px; line-height:28px; color:var(--color-ink-2); }
+.caption { position:absolute; font-size:18px; line-height:28px; color:var(--color-ink-2); }
+.canvas-foot { position:absolute; left:28px; right:28px; bottom:17px; font-size:16px; line-height:24px; color:var(--color-muted); }
+.node { z-index:2; width:150px; text-align:center; }
+.tile { width:56px; height:56px; border-radius:12px; box-shadow:none; background:var(--color-paper); }
+.tile img { width:34px; height:34px; }
+.node .name { font-size:20px; line-height:28px; margin-top:10px; }
+.node .role { font-size:18px; line-height:26px; margin-top:4px; letter-spacing:0; font-family:var(--font-body); }
+code,.mono { font-family:var(--font-mono); font-size:16px; letter-spacing:0; }
+.node .role code { font-size:17px; }
+.g-label { font-size:18px; }
+.banner { position:absolute; left:28px; right:28px; padding:12px 18px; border:1px solid var(--color-rule-2); border-radius:10px; background:var(--color-paper-2); font-size:20px; line-height:30px; }
+.banner.warm { background:var(--color-g1-tint); border-color:var(--color-g1); color:var(--color-g1-ink); }
+.banner.good { background:var(--color-success-tint); color:var(--color-success); }
+.explanation { margin:22px 4px 0; font-size:18px; line-height:1.85; overflow-wrap:anywhere; }
+.explanation h2 { font-family:var(--font-display); font-size:23px; line-height:1.5; margin-bottom:10px; }
+.explanation p+p { margin-top:12px; }
+.explanation code { background:var(--color-paper-2); padding:1px 4px; border-radius:3px; }
+.explanation a,.foot a { color:var(--color-accent); }
+.foot { margin-top:24px; font-family:var(--font-body); font-size:16px; line-height:1.85; letter-spacing:0; overflow-wrap:anywhere; }
+@media(max-width:680px) { body { padding:12px 10px 28px; } }
+
+.recovery { position:absolute; border-top:1px solid var(--color-rule-2); padding-top:14px; }
+.recovery h2 { font-size:20px; line-height:30px; }
+.pieces { position:absolute; left:0; top:12px; width:195px; }
+.shards { display:flex; gap:7px; margin:6px 0 3px; }
+.shards span { display:grid; place-items:center; width:37px; height:30px; border:1px dashed var(--color-rule-2); border-radius:5px; font-size:18px; color:var(--color-muted); }
+.shards span.chosen { color:var(--color-accent); border:1px solid var(--color-accent); background:var(--color-accent-tint); }
+.pieces p { font-size:16px; line-height:24px; }
+.approval { position:absolute; left:280px; top:20px; }
+.approval p { font-size:18px; line-height:29px; }
+.approval .small { font-size:16px; color:var(--color-muted); }
+</style>
+</head>
+<body><main class="page">
+<div class="scroller" tabindex="0" aria-label="가로로 스크롤할 수 있는 도식">
+<section class="canvas" style="--canvas-height:600px" aria-label="08 · static 키와 복구 키는 역할이 다릅니다" aria-describedby="explanation">
+<header class="diagram-head"><p class="kicker">개념·설정 기반 · 실제 실행 캡처 아님</p><h1>08 · static 키와 복구 키는 역할이 다릅니다</h1><p class="subtitle">static 키는 암호화를 풀고, 복구 조각은 중요 작업을 승인합니다.</p></header>
+<p class="caption" style="left:28px;top:125px">실제 해제 경로</p>
+<svg class="edges" viewBox="0 0 800 600" aria-hidden="true"><defs><marker id="ar" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="context-stroke"/></marker></defs><path class="e" d="M187 186 H221" marker-end="url(#ar)"/><path class="e" d="M383 186 H417" marker-end="url(#ar)"/><path class="e" d="M579 186 H613" marker-end="url(#ar)"/><path class="n" d="M222 401 H300" marker-end="url(#ar)"/></svg>
+<div class="node" id="static-key" style="left:31px;top:158px"><div class="tile"><img src="%%ICON_auth%%" alt=""></div><div class="name"><span>static 키</span></div><div class="role"><span><code>lab-key-1</code><br>32바이트<br><span style="white-space:nowrap">AES-256</span></span></div></div>
+<div class="node" id="root-key" style="left:227px;top:158px"><div class="tile"><img src="%%ICON_auth%%" alt=""></div><div class="name"><span>root key</span></div><div class="role"><span>내부 암호화 키</span></div></div>
+<div class="node" id="data-key" style="left:423px;top:158px"><div class="tile"><img src="%%ICON_auth%%" alt=""></div><div class="name"><span>데이터 키</span></div><div class="role"><span>keyring 안의 키</span></div></div>
+<div class="node" id="stored-data" style="left:619px;top:158px"><div class="tile"><img src="%%ICON_disk%%" alt=""></div><div class="name"><span>저장 데이터</span></div><div class="role"><span>Raft 저장소</span></div></div>
+<div class="recovery" style="left:28px;top:347px;width:744px;height:115px"><div class="pieces"><h2>복구 키 조각</h2><div class="shards"><span class="chosen">1</span><span class="chosen">2</span><span>3</span></div><p>서로 다른 2개 / 총 3개</p></div><div class="approval"><h2>중요 작업 승인</h2><p>수동 봉인 뒤 열기 · root 토큰 재발급</p><p class="small">실제 해제에는 올바른 static 키가 필요</p></div></div>
+<div class="banner warm" style="top:488px">static 키 분실 → 복구 조각만으로 저장소를 열 수 없음</div>
+<p class="canvas-foot">근거: 08장 README §1·5·6 · server.hcl · keytool.sh</p>
+</section></div>
+<section class="explanation" id="explanation"><h2>그림 읽는 법</h2><p>위쪽은 왼쪽에서 오른쪽으로 실제 해제 경로를 읽습니다. <code>server.hcl</code>은 <code>current_key_id = "lab-key-1"</code>, <code>current_key = "file:///openbao/seal/lab-key-1"</code>을 지정합니다. <code>keytool.sh</code>는 난수 32바이트를 파일에 기록합니다. 이 static 키로 root key를 풀고, keyring의 데이터 키를 통해 저장 데이터를 읽습니다.</p>
+<p>아래쪽은 암호화 경로와 분리된 승인 역할입니다. 초기화 옵션 <code>-recovery-shares=3 -recovery-threshold=2</code>는 복구 조각 3개 중 서로 다른 2개를 요구합니다. 복구 조각은 static 키의 사본이 아닙니다. 올바른 static 키 사본을 전부 잃으면 복구 조각만으로 기존 저장소를 열 수 없습니다. 조각의 숫자는 개수를 보여 주는 기호이며 실제 키가 아닙니다.</p>
+<p><code>root key</code>는 내부 암호화 키이고 <code>root 토큰</code>은 API 관리자 인증 수단입니다. 이 장의 2.7.2 CLI에서 root 토큰을 재발급할 때에는 복구 조각 외에 권한 있는 토큰도 필요합니다. 그림의 승인 화살표는 복구 조각만으로 해당 작업의 모든 조건이 충족된다는 뜻이 아닙니다.</p>
+<p>근거: <a href="../../08-static-seal/README.md">08장 README</a>, <a href="../../08-static-seal/server.hcl">server.hcl</a>, <a href="../../08-static-seal/keytool.sh">keytool.sh</a>.</p><p>이 그림은 저장소의 README·설정·스크립트를 설명하는 <strong>개념·설정 기반 도식</strong>입니다. 실제 실행 캡처가 아니며, 작성 중 Docker를 실행하지 않았습니다. 좁은 화면에서는 그림 안을 가로로 스크롤하세요.</p><p>재생성 원본: <a href="source/ch08-key-roles.draft.html">ch08-key-roles.draft.html</a> · <a href="source/README.md">제작 구조와 라이선스</a>.</p></section>
+<footer class="foot"><p>개념 아이콘: <a href="https://lucide.dev/">Lucide</a> (<a href="source/licenses/Lucide-ISC.txt">ISC·Feather 고지</a>, 기존 선 색상·두께 조정본). 서체: Geist·JetBrains Mono (<a href="source/fonts/OFL-Geist.txt">SIL OFL</a>, <a href="source/fonts/OFL-JetBrainsMono.txt">SIL OFL</a>). 한글은 설치된 맑은 고딕/Noto Sans KR 사용.<br>기존 템플릿·빌드 도구 재사용 · made with <a href="https://github.com/caru-ini/stack-diagram">stack-diagram</a> (<a href="source/licenses/stack-diagram-MIT.txt">MIT</a>).</p></footer>
+</main></body></html>

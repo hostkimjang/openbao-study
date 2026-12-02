@@ -1,0 +1,221 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1.0">
+<meta name="color-scheme" content="light">
+<meta name="description" content="README와 설정·스크립트를 대조한 개념·설정 기반 그림이며 실제 실행 캡처가 아닙니다.">
+<title>08 · static 키를 바꿔도 저장 값은 v1입니다</title>
+<style>
+/* engineered-paper theme (cool near-white, one accent, mono labels)
+ * All colors/fonts flow through the :root tokens — tweak tokens, not scattered values. */
+:root {
+  color-scheme: light;
+  --color-paper:   oklch(98.5% 0.004 250);
+  --color-paper-2: oklch(96.5% 0.005 252);
+  --color-rule:    oklch(93% 0.007 255);    /* graph-paper grid */
+  --color-rule-2:  oklch(83% 0.011 255);    /* hairline borders */
+  --color-muted:   oklch(56% 0.013 255);
+  --color-neutral: oklch(46% 0.015 255);    /* neutral edges */
+  --color-ink-2:   oklch(34% 0.018 257);
+  --color-ink:     oklch(24% 0.020 258);
+  --color-accent:  oklch(58% 0.20 256);     /* primary-flow edges, one signal color */
+  --color-graphite:oklch(24% 0.018 260);    /* dark tile for white/light logos */
+  /* group palette A — warm vendor (e.g. Cloudflare/AWS orange). Retune hue per vendor. */
+  --color-g1:      oklch(68% 0.15 55);
+  --color-g1-soft: oklch(78% 0.12 55);
+  --color-g1-ink:  oklch(52% 0.14 50);
+  --color-g1-tint: oklch(96.5% 0.015 60 / .5);
+  /* group palette B — accent-family (repo/tooling groups) */
+  --color-accent-soft: oklch(58% 0.20 256 / .45);
+  --color-accent-tint: oklch(97% 0.012 256 / .5);
+  /* JP glyphs: name JP faces explicitly — bare sans-serif fallback on Linux picks Chinese-variant CJK */
+  --font-display: "Geist", "Hiragino Sans", "Yu Gothic UI", "Noto Sans CJK JP", "Noto Sans JP", ui-sans-serif, system-ui, sans-serif;
+  --font-body: "Hiragino Sans", "Yu Gothic UI", "Noto Sans CJK JP", "Noto Sans JP", ui-sans-serif, system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, "SF Mono", Menlo, monospace;
+  --space-xs: 4px; --space-sm: 8px; --space-md: 16px; --space-lg: 24px; --space-xl: 40px; --space-2xl: 64px;
+  --radius-card: 10px; --radius-tile: 12px;
+  /* translucent veil behind node label text: matches paper on plain canvas, blends into
+     group tints instead of punching an off-color rectangle through them */
+  --color-veil: oklch(98.5% 0.004 250 / .78);
+}
+
+@font-face { font-family:"Geist"; font-style:normal; font-weight:100 900; font-display:swap;
+  src:url(data:font/woff2;base64,%%FONT_DISPLAY%%) format("woff2"); }
+@font-face { font-family:"JetBrains Mono"; font-style:normal; font-weight:100 800; font-display:swap;
+  src:url(data:font/woff2;base64,%%FONT_JBM%%) format("woff2"); }
+/* JetBrains Mono reads cramped at 9.5–11px; open every mono label slightly */
+.kicker, .node .role, .el, .legend, .foot { letter-spacing: 0.04em; }
+* { margin:0; padding:0; box-sizing:border-box; }
+html, body { overflow-x: clip; }
+body { background: var(--color-paper); color: var(--color-ink); font-family: var(--font-body); padding: var(--space-xl) var(--space-lg) var(--space-2xl); }
+.page { width: fit-content; max-width: 100%; margin: 0 auto; }
+
+.head { display:grid; grid-template-columns: 1fr auto; gap: var(--space-lg); align-items:end;
+  padding-bottom: var(--space-md); border-bottom: 1px solid var(--color-rule-2); margin-bottom: var(--space-lg); }
+.kicker { font-family: var(--font-mono); font-size: 11px;
+  color: var(--color-accent); margin-bottom: var(--space-sm); }
+h1 { font-family: var(--font-display); font-weight: 700; font-size: clamp(22px, 4vw, 30px);
+  letter-spacing: -0.005em; line-height: 1.2; }
+.lede { max-width: 300px; font-size: 12px; line-height: 1.7; color: var(--color-neutral); padding-bottom: 2px; }
+@media (max-width: 680px) { .head { grid-template-columns: 1fr; align-items:start; } .lede { max-width:none; } }
+
+.scroller { overflow-x: auto; border: 1px solid var(--color-rule-2); border-radius: var(--radius-card); }
+/* CANVAS SIZE: set width/height here AND on svg.edges AND its viewBox — keep the three in sync */
+.canvas { position: relative; width: 1000px; height: 540px; background: var(--color-paper);
+  background-image:
+    linear-gradient(var(--color-rule) 1px, transparent 1px),
+    linear-gradient(90deg, var(--color-rule) 1px, transparent 1px);
+  background-size: 24px 24px; background-position: -1px -1px; }
+
+.group { position:absolute; border-radius: var(--radius-tile); }
+/* group labels are names like node names (display font), written in the brand's own case.
+   They sit inside the top-left corner, so the border stays unbroken and needs no mask */
+.g-label { position:absolute; top:12px; left:12px; display:flex; align-items:center; gap:6px;
+  font-family: var(--font-display); font-size: 12px; font-weight: 600;
+  color: var(--color-neutral); white-space: nowrap; }
+.g-label img { width: 14px; height: 14px; }
+/* group labels sit on the group's tint, not on a white tile: in the dark theme swap in the brand's own
+   dark-theme logo (lt/dk pair), or give a mark with black parts a white plate */
+.g-label img.dk, .tile img.dk { display:none; }
+[data-theme="dark"] .g-label img.lt, [data-theme="dark"] .tile img.lt { display:none; }
+[data-theme="dark"] .g-label img.dk, [data-theme="dark"] .tile img.dk { display:block; }
+[data-theme="dark"] .g-label img.plate { background:#fff; border-radius:3px; padding:2px; width:18px; height:18px; }
+.group.ga { border:1.5px solid var(--color-g1); background: var(--color-g1-tint); }
+.group.ga-nested { border:1.5px dashed var(--color-g1-soft); }
+.group.gb { border:1.5px solid var(--color-accent-soft); background: var(--color-accent-tint); }
+.group.ga > .g-label, .group.ga-nested > .g-label { color: var(--color-g1-ink); }
+.group.gb > .g-label { color: var(--color-accent); }
+.group.aws { border:1.5px solid var(--color-ink); border-radius:0; }
+.group.aws > .g-label { top:-1.5px; left:-1.5px; gap:8px; color: var(--color-ink); }
+.group.aws > .g-label img { width:30px; height:30px; }
+.group.aws.az > .g-label { top:8px; left:12px; }
+.group.aws.region, .group.aws.az { border-color:#00A4A6; border-style:dashed; }
+.group.aws.vpc { border-color:#8C4FFF; }
+.group.aws.private { border-color:#00A4A6; }
+.group.aws.public { border-color:#7AA116; }
+
+.node { position:absolute; width:132px; text-align:center; }
+.tile { width:60px; height:60px; margin:0 auto; border-radius: var(--radius-tile);
+  background:#fff; border:1px solid var(--color-rule-2); display:grid; place-items:center;
+  box-shadow: 0 1px 2px oklch(24% 0.02 258 / 0.05); transition: border-color .15s cubic-bezier(0.16,1,0.3,1); }
+.node:hover .tile { border-color: var(--color-accent); }
+.tile img { width:34px; height:34px; object-fit:contain; }
+.tile.wide img { width:44px; }                       /* wide-aspect logos */
+.tile.dark { background: var(--color-graphite); border-color: var(--color-graphite); }  /* white/light logos */
+.tile.bare { background:none; border:none; box-shadow:none; }
+.tile.bare img { width:60px; height:60px; }
+.tile.bare.res img { width:44px; height:44px; }
+.node .name { font-family: var(--font-display); font-weight:600; font-size:13px; margin-top: var(--space-sm); letter-spacing:0; }
+.node .role { font-family: var(--font-mono); font-size:9.5px; color: var(--color-muted); margin-top:2px; }
+/* veil behind label spans: crossing edges/grid fade behind text; translucent so it
+   blends into group tints (a solid paper rectangle looks pasted-on inside tinted groups) */
+.node .name span, .node .role span { background: var(--color-veil); backdrop-filter: blur(1.5px);
+  padding: 0 var(--space-xs); border-radius: 3px; -webkit-box-decoration-break: clone; box-decoration-break: clone; }
+
+svg.edges { position:absolute; inset:0; width:1000px; height:540px; pointer-events:none; }
+.e  { stroke: var(--color-accent); stroke-width:1.6; fill:none; }   /* primary flow */
+.n  { stroke: var(--color-neutral); stroke-width:1.4; fill:none; }  /* internal */
+path.aws { stroke: var(--color-ink); stroke-width:1.6; fill:none; }
+.dash { stroke-dasharray:4 5; }                                     /* dev / deploy */
+.el { font-family: var(--font-mono); font-size:10.5px; fill: var(--color-neutral);
+  paint-order: stroke; stroke: var(--color-paper); stroke-width:4px; stroke-linejoin:round; }  /* halo */
+.el.a { fill: var(--color-accent); }
+
+.legend { display:flex; gap: var(--space-lg); align-items:center; margin-top: var(--space-md);
+  font-family: var(--font-mono); font-size:10px; color: var(--color-muted); flex-wrap:wrap; }
+.legend .sw { display:inline-block; width:30px; vertical-align:middle; margin-right:6px;
+  border-top:1.6px solid var(--color-accent); }
+.legend .sw.n { border-color: var(--color-neutral); border-top-width:1.4px; }
+.legend .sw.dash { border-top-style: dashed; }
+
+.foot { margin-top: var(--space-xl); padding-top: var(--space-md); border-top: 1px solid var(--color-rule-2);
+  display:flex; justify-content:space-between; gap: var(--space-md); flex-wrap:wrap;
+  font-family: var(--font-mono); font-size:10px; color: var(--color-muted); }
+.foot a { color: inherit; text-decoration-color: var(--color-rule-2); text-underline-offset: 2px; }
+.foot a:hover { color: var(--color-accent); }
+
+
+/* Adaptation of the retained stack-diagram template for compact Korean study figures.
+   Fixed light paper; all visible labels are at least 16 CSS px. */
+:root {
+  color-scheme:light;
+  --color-paper:#fff; --color-paper-2:#f5f8fb;
+  --color-rule:#eef3f7; --color-rule-2:#c7d4df;
+  --color-muted:#526675; --color-neutral:#526675;
+  --color-ink-2:#334c60; --color-ink:#172c3c;
+  --color-accent:#176c98; --color-accent-soft:#8ebed4;
+  --color-accent-tint:#edf7fc;
+  --color-g1:#ba8b4e; --color-g1-ink:#795626; --color-g1-tint:#fff8eb;
+  --color-success:#276c53; --color-success-tint:#eff8f3;
+  --color-veil:#fff;
+  --font-display:"Geist","Malgun Gothic","Noto Sans KR",sans-serif;
+  --font-body:"Malgun Gothic","Noto Sans KR",sans-serif;
+  --font-mono:"JetBrains Mono","Malgun Gothic","Noto Sans KR",monospace;
+}
+html,body { width:100%; max-width:100%; overflow-x:clip; }
+body { padding:24px 16px 48px; font-size:18px; line-height:1.6; }
+.page { width:802px; max-width:100%; margin:auto; }
+.scroller { width:100%; max-width:100%; overflow-x:auto; overscroll-behavior-x:contain; background:var(--color-paper); }
+.canvas { width:800px; height:var(--canvas-height); background:var(--color-paper); isolation:isolate; }
+svg.edges { width:800px; height:var(--canvas-height); z-index:1; }
+.e { stroke:var(--color-accent); stroke-width:2.2; }
+.n { stroke:var(--color-neutral); stroke-width:2; }
+.el { font-family:var(--font-body); font-size:18px; letter-spacing:0; stroke-width:7px; }
+.diagram-head { position:absolute; left:28px; right:28px; top:20px; }
+.kicker { font-family:var(--font-body); font-size:16px; line-height:24px; letter-spacing:0; margin-bottom:6px; color:var(--color-accent); }
+h1 { font-family:var(--font-display); font-size:28px; line-height:38px; letter-spacing:-.02em; }
+.subtitle { margin-top:6px; font-size:18px; line-height:28px; color:var(--color-ink-2); }
+.caption { position:absolute; font-size:18px; line-height:28px; color:var(--color-ink-2); }
+.canvas-foot { position:absolute; left:28px; right:28px; bottom:17px; font-size:16px; line-height:24px; color:var(--color-muted); }
+.node { z-index:2; width:150px; text-align:center; }
+.tile { width:56px; height:56px; border-radius:12px; box-shadow:none; background:var(--color-paper); }
+.tile img { width:34px; height:34px; }
+.node .name { font-size:20px; line-height:28px; margin-top:10px; }
+.node .role { font-size:18px; line-height:26px; margin-top:4px; letter-spacing:0; font-family:var(--font-body); }
+code,.mono { font-family:var(--font-mono); font-size:16px; letter-spacing:0; }
+.node .role code { font-size:17px; }
+.g-label { font-size:18px; }
+.banner { position:absolute; left:28px; right:28px; padding:12px 18px; border:1px solid var(--color-rule-2); border-radius:10px; background:var(--color-paper-2); font-size:20px; line-height:30px; }
+.banner.warm { background:var(--color-g1-tint); border-color:var(--color-g1); color:var(--color-g1-ink); }
+.banner.good { background:var(--color-success-tint); color:var(--color-success); }
+.explanation { margin:22px 4px 0; font-size:18px; line-height:1.85; overflow-wrap:anywhere; }
+.explanation h2 { font-family:var(--font-display); font-size:23px; line-height:1.5; margin-bottom:10px; }
+.explanation p+p { margin-top:12px; }
+.explanation code { background:var(--color-paper-2); padding:1px 4px; border-radius:3px; }
+.explanation a,.foot a { color:var(--color-accent); }
+.foot { margin-top:24px; font-family:var(--font-body); font-size:16px; line-height:1.85; letter-spacing:0; overflow-wrap:anywhere; }
+@media(max-width:680px) { body { padding:12px 10px 28px; } }
+
+.state.node { width:216px; height:246px; padding:14px 16px; text-align:left; border:1px solid var(--color-rule-2); border-radius:12px; background:var(--color-paper); }
+.state h2 { font-size:22px; line-height:32px; padding-bottom:11px; border-bottom:1px solid var(--color-rule-2); }
+.key { display:flex; align-items:center; gap:10px; margin-top:12px; }
+.key img { width:27px; height:27px; }
+.key span { display:block; font-family:var(--font-mono); font-size:16px; line-height:23px; }
+.key code { display:block; font-size:20px; line-height:28px; }
+.key.active { color:var(--color-accent); }
+.key.previous { color:var(--color-neutral); margin-top:8px; }
+.state-source { position:absolute; left:16px; bottom:12px; font-size:16px; line-height:24px; color:var(--color-muted); }
+.removed { margin-top:17px; font-size:18px; color:var(--color-muted); }
+</style>
+</head>
+<body><main class="page">
+<div class="scroller" tabindex="0" aria-label="가로로 스크롤할 수 있는 도식">
+<section class="canvas" style="--canvas-height:640px" aria-label="08 · static 키를 바꿔도 저장 값은 v1입니다" aria-describedby="explanation">
+<header class="diagram-head"><p class="kicker">개념·설정 기반 · 실제 실행 캡처 아님</p><h1>08 · static 키를 바꿔도 저장 값은 v1입니다</h1><p class="subtitle">rewrap: 저장된 키 정보를 새 static 키로 다시 감쌉니다.</p></header>
+<svg class="edges" viewBox="0 0 800 640" aria-hidden="true"><defs><marker id="ar" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="context-stroke"/></marker></defs><path class="e" d="M250 269 H286" marker-end="url(#ar)"/><path class="e" d="M514 269 H550" marker-end="url(#ar)"/></svg>
+<section class="state node" id="before" style="left:28px;top:144px"><h2>① 이전</h2><div class="key active"><img src="%%ICON_auth%%" alt=""><div><span>current</span><code>lab-key-1</code></div></div><p class="state-source"><code>server.hcl</code></p></section>
+<section class="state node" id="rewrap" style="left:292px;top:144px"><h2>② 교체 중</h2><div class="key active"><img src="%%ICON_auth%%" alt=""><div><span>current</span><code>lab-key-2</code></div></div><div class="key previous"><img src="%%ICON_auth%%" alt=""><div><span>previous</span><code>lab-key-1</code></div></div><p class="state-source"><code>server-rotate.hcl</code></p></section>
+<section class="state node" id="after" style="left:556px;top:144px"><h2>③ 최종</h2><div class="key active"><img src="%%ICON_auth%%" alt=""><div><span>current</span><code>lab-key-2</code></div></div><p class="removed">previous 제거</p><p class="state-source"><code>server-key2.hcl</code></p></section>
+<div class="banner good" style="top:414px"><b>저장 값 보존</b><br><code>secret/app/db → not-a-real-secret-v1</code></div>
+<div class="banner warm" style="top:513px">교체 뒤 lab-key-1만 제공 → 현재 저장소를 열지 못함</div>
+<p class="caption" style="left:28px;top:576px;font-size:16px">전체 데이터 payload를 다시 쓰는 작업 아님 · v1은 예제 값의 꼬리표</p>
+<p class="canvas-foot">근거: 08장 README §9 · server.hcl → server-rotate.hcl → server-key2.hcl</p>
+</section></div>
+<section class="explanation" id="explanation"><h2>그림 읽는 법</h2><p>세 상태를 왼쪽에서 오른쪽으로 읽습니다. 처음에는 <code>lab-key-1</code>만 current 키입니다. 교체 구성에서는 <code>current_key_id</code>와 <code>current_key</code>에 새 <code>lab-key-2</code>를, <code>previous_key_id</code>와 <code>previous_key</code>에 기존 <code>lab-key-1</code>을 제공합니다. 그림의 current·previous는 해당 설정 쌍을 줄인 표기입니다.</p>
+<p>서버는 이전 키로 키 정보를 풀고 새 키로 다시 감쌉니다. README의 <code>upgrading recovery key</code>, <code>upgrading stored keys</code> 로그는 이 층의 교체를 설명합니다. 저장된 모든 데이터 payload를 새로 쓰는 그림이 아닙니다. 교체 뒤에는 새 키만 둔 <code>server-key2.hcl</code>을 사용합니다. 이전 키만 제공하는 구성은 현재 저장소에 필요한 <code>lab-key-2</code>가 없어 해제에 실패합니다.</p>
+<p>이 장은 <strong>KV v2 엔진</strong>을 씁니다. 그림의 v1은 엔진 종류가 아니라 <code>password=not-a-real-secret-v1</code> 값의 꼬리표입니다. 키 교체 뒤에도 같은 값을 읽는 것이 비교 기준입니다. root 토큰이 새로 발급되는 작업도 아닙니다.</p>
+<p>최종 상태의 ‘previous 제거’는 활성 설정에서 이전 키를 빼는 뜻입니다. 이전 키 사본을 즉시 폐기하라는 뜻이 아닙니다. 과거 백업의 복원 조건과 보존 정책을 확인해야 하며, 이 장은 교체 전 스냅샷을 다른 키 상태에서 복원하는 경우를 시험하지 않았습니다.</p>
+<p>근거: <a href="../../08-static-seal/README.md">08장 README §9</a>, <a href="../../08-static-seal/server.hcl">server.hcl</a>, <a href="../../08-static-seal/server-rotate.hcl">server-rotate.hcl</a>, <a href="../../08-static-seal/server-key2.hcl">server-key2.hcl</a>.</p><p>이 그림은 저장소의 README·설정·스크립트를 설명하는 <strong>개념·설정 기반 도식</strong>입니다. 실제 실행 캡처가 아니며, 작성 중 Docker를 실행하지 않았습니다. 좁은 화면에서는 그림 안을 가로로 스크롤하세요.</p><p>재생성 원본: <a href="source/ch08-rotation.draft.html">ch08-rotation.draft.html</a> · <a href="source/README.md">제작 구조와 라이선스</a>.</p></section>
+<footer class="foot"><p>개념 아이콘: <a href="https://lucide.dev/">Lucide</a> (<a href="source/licenses/Lucide-ISC.txt">ISC·Feather 고지</a>, 기존 선 색상·두께 조정본). 서체: Geist·JetBrains Mono (<a href="source/fonts/OFL-Geist.txt">SIL OFL</a>, <a href="source/fonts/OFL-JetBrainsMono.txt">SIL OFL</a>). 한글은 설치된 맑은 고딕/Noto Sans KR 사용.<br>기존 템플릿·빌드 도구 재사용 · made with <a href="https://github.com/caru-ini/stack-diagram">stack-diagram</a> (<a href="source/licenses/stack-diagram-MIT.txt">MIT</a>).</p></footer>
+</main></body></html>

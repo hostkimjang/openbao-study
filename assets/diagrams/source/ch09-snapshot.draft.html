@@ -1,0 +1,228 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1.0">
+<meta name="color-scheme" content="light">
+<meta name="description" content="README와 설정·스크립트를 대조한 개념·설정 기반 그림이며 실제 실행 캡처가 아닙니다.">
+<title>09 · 스냅샷은 Raft 전체를 그 시점으로 되돌립니다</title>
+<style>
+/* engineered-paper theme (cool near-white, one accent, mono labels)
+ * All colors/fonts flow through the :root tokens — tweak tokens, not scattered values. */
+:root {
+  color-scheme: light;
+  --color-paper:   oklch(98.5% 0.004 250);
+  --color-paper-2: oklch(96.5% 0.005 252);
+  --color-rule:    oklch(93% 0.007 255);    /* graph-paper grid */
+  --color-rule-2:  oklch(83% 0.011 255);    /* hairline borders */
+  --color-muted:   oklch(56% 0.013 255);
+  --color-neutral: oklch(46% 0.015 255);    /* neutral edges */
+  --color-ink-2:   oklch(34% 0.018 257);
+  --color-ink:     oklch(24% 0.020 258);
+  --color-accent:  oklch(58% 0.20 256);     /* primary-flow edges, one signal color */
+  --color-graphite:oklch(24% 0.018 260);    /* dark tile for white/light logos */
+  /* group palette A — warm vendor (e.g. Cloudflare/AWS orange). Retune hue per vendor. */
+  --color-g1:      oklch(68% 0.15 55);
+  --color-g1-soft: oklch(78% 0.12 55);
+  --color-g1-ink:  oklch(52% 0.14 50);
+  --color-g1-tint: oklch(96.5% 0.015 60 / .5);
+  /* group palette B — accent-family (repo/tooling groups) */
+  --color-accent-soft: oklch(58% 0.20 256 / .45);
+  --color-accent-tint: oklch(97% 0.012 256 / .5);
+  /* JP glyphs: name JP faces explicitly — bare sans-serif fallback on Linux picks Chinese-variant CJK */
+  --font-display: "Geist", "Hiragino Sans", "Yu Gothic UI", "Noto Sans CJK JP", "Noto Sans JP", ui-sans-serif, system-ui, sans-serif;
+  --font-body: "Hiragino Sans", "Yu Gothic UI", "Noto Sans CJK JP", "Noto Sans JP", ui-sans-serif, system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, "SF Mono", Menlo, monospace;
+  --space-xs: 4px; --space-sm: 8px; --space-md: 16px; --space-lg: 24px; --space-xl: 40px; --space-2xl: 64px;
+  --radius-card: 10px; --radius-tile: 12px;
+  /* translucent veil behind node label text: matches paper on plain canvas, blends into
+     group tints instead of punching an off-color rectangle through them */
+  --color-veil: oklch(98.5% 0.004 250 / .78);
+}
+
+@font-face { font-family:"Geist"; font-style:normal; font-weight:100 900; font-display:swap;
+  src:url(data:font/woff2;base64,%%FONT_DISPLAY%%) format("woff2"); }
+@font-face { font-family:"JetBrains Mono"; font-style:normal; font-weight:100 800; font-display:swap;
+  src:url(data:font/woff2;base64,%%FONT_JBM%%) format("woff2"); }
+/* JetBrains Mono reads cramped at 9.5–11px; open every mono label slightly */
+.kicker, .node .role, .el, .legend, .foot { letter-spacing: 0.04em; }
+* { margin:0; padding:0; box-sizing:border-box; }
+html, body { overflow-x: clip; }
+body { background: var(--color-paper); color: var(--color-ink); font-family: var(--font-body); padding: var(--space-xl) var(--space-lg) var(--space-2xl); }
+.page { width: fit-content; max-width: 100%; margin: 0 auto; }
+
+.head { display:grid; grid-template-columns: 1fr auto; gap: var(--space-lg); align-items:end;
+  padding-bottom: var(--space-md); border-bottom: 1px solid var(--color-rule-2); margin-bottom: var(--space-lg); }
+.kicker { font-family: var(--font-mono); font-size: 11px;
+  color: var(--color-accent); margin-bottom: var(--space-sm); }
+h1 { font-family: var(--font-display); font-weight: 700; font-size: clamp(22px, 4vw, 30px);
+  letter-spacing: -0.005em; line-height: 1.2; }
+.lede { max-width: 300px; font-size: 12px; line-height: 1.7; color: var(--color-neutral); padding-bottom: 2px; }
+@media (max-width: 680px) { .head { grid-template-columns: 1fr; align-items:start; } .lede { max-width:none; } }
+
+.scroller { overflow-x: auto; border: 1px solid var(--color-rule-2); border-radius: var(--radius-card); }
+/* CANVAS SIZE: set width/height here AND on svg.edges AND its viewBox — keep the three in sync */
+.canvas { position: relative; width: 1000px; height: 540px; background: var(--color-paper);
+  background-image:
+    linear-gradient(var(--color-rule) 1px, transparent 1px),
+    linear-gradient(90deg, var(--color-rule) 1px, transparent 1px);
+  background-size: 24px 24px; background-position: -1px -1px; }
+
+.group { position:absolute; border-radius: var(--radius-tile); }
+/* group labels are names like node names (display font), written in the brand's own case.
+   They sit inside the top-left corner, so the border stays unbroken and needs no mask */
+.g-label { position:absolute; top:12px; left:12px; display:flex; align-items:center; gap:6px;
+  font-family: var(--font-display); font-size: 12px; font-weight: 600;
+  color: var(--color-neutral); white-space: nowrap; }
+.g-label img { width: 14px; height: 14px; }
+/* group labels sit on the group's tint, not on a white tile: in the dark theme swap in the brand's own
+   dark-theme logo (lt/dk pair), or give a mark with black parts a white plate */
+.g-label img.dk, .tile img.dk { display:none; }
+[data-theme="dark"] .g-label img.lt, [data-theme="dark"] .tile img.lt { display:none; }
+[data-theme="dark"] .g-label img.dk, [data-theme="dark"] .tile img.dk { display:block; }
+[data-theme="dark"] .g-label img.plate { background:#fff; border-radius:3px; padding:2px; width:18px; height:18px; }
+.group.ga { border:1.5px solid var(--color-g1); background: var(--color-g1-tint); }
+.group.ga-nested { border:1.5px dashed var(--color-g1-soft); }
+.group.gb { border:1.5px solid var(--color-accent-soft); background: var(--color-accent-tint); }
+.group.ga > .g-label, .group.ga-nested > .g-label { color: var(--color-g1-ink); }
+.group.gb > .g-label { color: var(--color-accent); }
+.group.aws { border:1.5px solid var(--color-ink); border-radius:0; }
+.group.aws > .g-label { top:-1.5px; left:-1.5px; gap:8px; color: var(--color-ink); }
+.group.aws > .g-label img { width:30px; height:30px; }
+.group.aws.az > .g-label { top:8px; left:12px; }
+.group.aws.region, .group.aws.az { border-color:#00A4A6; border-style:dashed; }
+.group.aws.vpc { border-color:#8C4FFF; }
+.group.aws.private { border-color:#00A4A6; }
+.group.aws.public { border-color:#7AA116; }
+
+.node { position:absolute; width:132px; text-align:center; }
+.tile { width:60px; height:60px; margin:0 auto; border-radius: var(--radius-tile);
+  background:#fff; border:1px solid var(--color-rule-2); display:grid; place-items:center;
+  box-shadow: 0 1px 2px oklch(24% 0.02 258 / 0.05); transition: border-color .15s cubic-bezier(0.16,1,0.3,1); }
+.node:hover .tile { border-color: var(--color-accent); }
+.tile img { width:34px; height:34px; object-fit:contain; }
+.tile.wide img { width:44px; }                       /* wide-aspect logos */
+.tile.dark { background: var(--color-graphite); border-color: var(--color-graphite); }  /* white/light logos */
+.tile.bare { background:none; border:none; box-shadow:none; }
+.tile.bare img { width:60px; height:60px; }
+.tile.bare.res img { width:44px; height:44px; }
+.node .name { font-family: var(--font-display); font-weight:600; font-size:13px; margin-top: var(--space-sm); letter-spacing:0; }
+.node .role { font-family: var(--font-mono); font-size:9.5px; color: var(--color-muted); margin-top:2px; }
+/* veil behind label spans: crossing edges/grid fade behind text; translucent so it
+   blends into group tints (a solid paper rectangle looks pasted-on inside tinted groups) */
+.node .name span, .node .role span { background: var(--color-veil); backdrop-filter: blur(1.5px);
+  padding: 0 var(--space-xs); border-radius: 3px; -webkit-box-decoration-break: clone; box-decoration-break: clone; }
+
+svg.edges { position:absolute; inset:0; width:1000px; height:540px; pointer-events:none; }
+.e  { stroke: var(--color-accent); stroke-width:1.6; fill:none; }   /* primary flow */
+.n  { stroke: var(--color-neutral); stroke-width:1.4; fill:none; }  /* internal */
+path.aws { stroke: var(--color-ink); stroke-width:1.6; fill:none; }
+.dash { stroke-dasharray:4 5; }                                     /* dev / deploy */
+.el { font-family: var(--font-mono); font-size:10.5px; fill: var(--color-neutral);
+  paint-order: stroke; stroke: var(--color-paper); stroke-width:4px; stroke-linejoin:round; }  /* halo */
+.el.a { fill: var(--color-accent); }
+
+.legend { display:flex; gap: var(--space-lg); align-items:center; margin-top: var(--space-md);
+  font-family: var(--font-mono); font-size:10px; color: var(--color-muted); flex-wrap:wrap; }
+.legend .sw { display:inline-block; width:30px; vertical-align:middle; margin-right:6px;
+  border-top:1.6px solid var(--color-accent); }
+.legend .sw.n { border-color: var(--color-neutral); border-top-width:1.4px; }
+.legend .sw.dash { border-top-style: dashed; }
+
+.foot { margin-top: var(--space-xl); padding-top: var(--space-md); border-top: 1px solid var(--color-rule-2);
+  display:flex; justify-content:space-between; gap: var(--space-md); flex-wrap:wrap;
+  font-family: var(--font-mono); font-size:10px; color: var(--color-muted); }
+.foot a { color: inherit; text-decoration-color: var(--color-rule-2); text-underline-offset: 2px; }
+.foot a:hover { color: var(--color-accent); }
+
+
+/* Adaptation of the retained stack-diagram template for compact Korean study figures.
+   Fixed light paper; all visible labels are at least 16 CSS px. */
+:root {
+  color-scheme:light;
+  --color-paper:#fff; --color-paper-2:#f5f8fb;
+  --color-rule:#eef3f7; --color-rule-2:#c7d4df;
+  --color-muted:#526675; --color-neutral:#526675;
+  --color-ink-2:#334c60; --color-ink:#172c3c;
+  --color-accent:#176c98; --color-accent-soft:#8ebed4;
+  --color-accent-tint:#edf7fc;
+  --color-g1:#ba8b4e; --color-g1-ink:#795626; --color-g1-tint:#fff8eb;
+  --color-success:#276c53; --color-success-tint:#eff8f3;
+  --color-veil:#fff;
+  --font-display:"Geist","Malgun Gothic","Noto Sans KR",sans-serif;
+  --font-body:"Malgun Gothic","Noto Sans KR",sans-serif;
+  --font-mono:"JetBrains Mono","Malgun Gothic","Noto Sans KR",monospace;
+}
+html,body { width:100%; max-width:100%; overflow-x:clip; }
+body { padding:24px 16px 48px; font-size:18px; line-height:1.6; }
+.page { width:802px; max-width:100%; margin:auto; }
+.scroller { width:100%; max-width:100%; overflow-x:auto; overscroll-behavior-x:contain; background:var(--color-paper); }
+.canvas { width:800px; height:var(--canvas-height); background:var(--color-paper); isolation:isolate; }
+svg.edges { width:800px; height:var(--canvas-height); z-index:1; }
+.e { stroke:var(--color-accent); stroke-width:2.2; }
+.n { stroke:var(--color-neutral); stroke-width:2; }
+.el { font-family:var(--font-body); font-size:18px; letter-spacing:0; stroke-width:7px; }
+.diagram-head { position:absolute; left:28px; right:28px; top:20px; }
+.kicker { font-family:var(--font-body); font-size:16px; line-height:24px; letter-spacing:0; margin-bottom:6px; color:var(--color-accent); }
+h1 { font-family:var(--font-display); font-size:28px; line-height:38px; letter-spacing:-.02em; }
+.subtitle { margin-top:6px; font-size:18px; line-height:28px; color:var(--color-ink-2); }
+.caption { position:absolute; font-size:18px; line-height:28px; color:var(--color-ink-2); }
+.canvas-foot { position:absolute; left:28px; right:28px; bottom:17px; font-size:16px; line-height:24px; color:var(--color-muted); }
+.node { z-index:2; width:150px; text-align:center; }
+.tile { width:56px; height:56px; border-radius:12px; box-shadow:none; background:var(--color-paper); }
+.tile img { width:34px; height:34px; }
+.node .name { font-size:20px; line-height:28px; margin-top:10px; }
+.node .role { font-size:18px; line-height:26px; margin-top:4px; letter-spacing:0; font-family:var(--font-body); }
+code,.mono { font-family:var(--font-mono); font-size:16px; letter-spacing:0; }
+.node .role code { font-size:17px; }
+.g-label { font-size:18px; }
+.banner { position:absolute; left:28px; right:28px; padding:12px 18px; border:1px solid var(--color-rule-2); border-radius:10px; background:var(--color-paper-2); font-size:20px; line-height:30px; }
+.banner.warm { background:var(--color-g1-tint); border-color:var(--color-g1); color:var(--color-g1-ink); }
+.banner.good { background:var(--color-success-tint); color:var(--color-success); }
+.explanation { margin:22px 4px 0; font-size:18px; line-height:1.85; overflow-wrap:anywhere; }
+.explanation h2 { font-family:var(--font-display); font-size:23px; line-height:1.5; margin-bottom:10px; }
+.explanation p+p { margin-top:12px; }
+.explanation code { background:var(--color-paper-2); padding:1px 4px; border-radius:3px; }
+.explanation a,.foot a { color:var(--color-accent); }
+.foot { margin-top:24px; font-family:var(--font-body); font-size:16px; line-height:1.85; letter-spacing:0; overflow-wrap:anywhere; }
+@media(max-width:680px) { body { padding:12px 10px 28px; } }
+
+.moment.node { height:152px; border-top:3px solid var(--color-rule-2); padding-top:5px; }
+.moment h2 { font-size:20px; line-height:30px; }
+.moment .tile { margin-top:10px; width:46px; height:46px; border:none; }
+.moment .tile img { width:32px; height:32px; }
+.moment .value { font-family:var(--font-display); font-size:32px; font-weight:700; line-height:42px; color:var(--color-accent); }
+.moment.snapshot { border-color:var(--color-accent); }
+.moment.snapshot .value { font-size:26px; line-height:30px; }
+.moment.changed .value { color:var(--color-g1-ink); }
+.moment.restored { border-color:var(--color-success); }
+.moment.restored .value { color:var(--color-success); }
+.filename { line-height:24px; }
+.scope-line { position:absolute; left:28px; right:28px; display:flex; gap:18px; align-items:center; font-size:20px; line-height:30px; padding:7px 0; border-bottom:1px solid var(--color-rule-2); }
+.scope-line b { color:var(--color-accent); }
+.scope-line code { font-size:18px; }
+.banner p { font-size:18px; line-height:29px; }
+</style>
+</head>
+<body><main class="page">
+<div class="scroller" tabindex="0" aria-label="가로로 스크롤할 수 있는 도식">
+<section class="canvas" style="--canvas-height:640px" aria-label="09 · 스냅샷은 Raft 전체를 그 시점으로 되돌립니다" aria-describedby="explanation">
+<header class="diagram-head"><p class="kicker">동일 서버 · 동일 키 체계 / 개념·설정 기반 · 실행 캡처 아님</p><h1>09 · 스냅샷은 Raft 전체를 그 시점으로 되돌립니다</h1><p class="subtitle">v1·v2는 password 예제 값의 꼬리표입니다.</p></header>
+<svg class="edges" viewBox="0 0 800 640" aria-hidden="true"><defs><marker id="ar" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="context-stroke"/></marker></defs><path class="e" d="M188 221 H204" marker-end="url(#ar)"/><path class="e" d="M392 221 H408" marker-end="url(#ar)"/><path class="e" d="M574 221 H604" marker-end="url(#ar)"/><path class="e" d="M298 308 V351 H690 V308" marker-end="url(#ar)"/><text class="el a" x="496" y="339" text-anchor="middle">S의 Raft 상태 전체 복원</text></svg>
+<section class="moment node" id="v1-stored" style="left:28px;top:150px;width:154px"><h2>v1 저장</h2><div class="tile"><img src="%%ICON_disk%%" alt=""></div><p class="value">v1</p></section>
+<section class="moment node snapshot" id="snapshot-s" style="left:210px;top:150px;width:176px"><h2>시점 S 저장</h2><div class="tile"><img src="%%ICON_file%%" alt=""></div><p class="value">S</p><p class="filename"><code>before.snap</code></p></section>
+<section class="moment node changed" id="v2-stored" style="left:414px;top:150px;width:154px"><h2>v2 수정</h2><div class="tile"><img src="%%ICON_disk%%" alt=""></div><p class="value">v2</p></section>
+<section class="moment node restored" id="v1-restored" style="left:610px;top:150px;width:162px"><h2>S 복원</h2><div class="tile"><img src="%%ICON_disk%%" alt=""></div><p class="value">v1</p></section>
+<div class="scope-line" style="top:379px"><b>복원 대상</b><span><code>bao-data</code>의 Raft 서버 상태 전체</span></div>
+<p class="caption" style="left:28px;top:427px">KV 한 항목만 되돌리는 것이 아니라 정책·인증 설정 등도 함께 복원</p>
+<div class="banner" style="top:471px"><b>별도로 보존</b><p>감사 로그 <code>bao-logs</code> · 호스트 HCL · 외부 seal 키(사용 시)</p></div>
+<p class="caption" style="left:28px;top:566px;color:var(--color-g1-ink)">다른 서버·다른 키 체계의 복구는 미검증</p>
+<p class="canvas-foot">근거: 09장 README §4 · compose.yaml · server.hcl</p>
+</section></div>
+<section class="explanation" id="explanation"><h2>그림 읽는 법</h2><p>왼쪽부터 <code>secret/app/db</code>에 예제 값 v1을 저장하고, 스냅샷 S를 만든 뒤, 값을 v2로 바꾸고, S를 복원해 다시 v1을 읽는 순서입니다. S는 README의 <code>before.snap</code>에 이름을 붙인 것이며 실제 실행 시각을 나타내지 않습니다. v1과 v2는 각각 <code>not-a-real-secret-v1</code>, <code>not-a-real-secret-v2</code>를 줄인 표기이고 엔진은 KV v2입니다.</p>
+<p>README의 <code>bao operator raft snapshot save /home/openbao/before.snap</code>은 그 시점의 Raft 상태를 파일에 저장합니다. 호스트로 꺼낸 <code>backup/before.snap</code>을 다시 넣고 <code>bao operator raft snapshot restore /tmp/before.snap</code>으로 복원합니다. 복원 명령 자체의 성공, 서버의 봉인·활성 상태, 마지막 조회값을 구별해 확인해야 합니다.</p>
+<p>아래 화살표는 v2가 된 뒤에도 S에 저장한 Raft 서버 상태 전체를 적용한다는 뜻입니다. KV 값 하나만 골라 되돌리는 작업이 아닙니다. <code>bao-data</code>와 별도 볼륨인 <code>bao-logs</code>의 감사 로그, 호스트의 <code>server.hcl</code>, 외부 seal 키 파일은 스냅샷에 함께 백업되지 않습니다. 09장은 Shamir 설정으로 외부 static seal 키 파일을 쓰지 않으며, ‘외부 seal 키’는 해당 방식을 쓰는 구성에서의 별도 보존 경계입니다.</p>
+<p>이 도식의 복원 조건은 <strong>같은 서버·같은 키 체계</strong>입니다. 다른 서버나 키 교체 뒤의 복구는 이 자료에서 시험하지 않았습니다. 키 불일치를 해결하려고 <code>-force</code>를 덧붙이는 절차를 뜻하지 않습니다.</p>
+<p>근거: <a href="../../09-operations/README.md">09장 README §4</a>, <a href="../../09-operations/compose.yaml">compose.yaml</a>, <a href="../../09-operations/server.hcl">server.hcl</a>.</p><p>이 그림은 저장소의 README·설정·스크립트를 설명하는 <strong>개념·설정 기반 도식</strong>입니다. 실제 실행 캡처가 아니며, 작성 중 Docker를 실행하지 않았습니다. 좁은 화면에서는 그림 안을 가로로 스크롤하세요.</p><p>재생성 원본: <a href="source/ch09-snapshot.draft.html">ch09-snapshot.draft.html</a> · <a href="source/README.md">제작 구조와 라이선스</a>.</p></section>
+<footer class="foot"><p>개념 아이콘: <a href="https://lucide.dev/">Lucide</a> (<a href="source/licenses/Lucide-ISC.txt">ISC·Feather 고지</a>, 기존 선 색상·두께 조정본). 서체: Geist·JetBrains Mono (<a href="source/fonts/OFL-Geist.txt">SIL OFL</a>, <a href="source/fonts/OFL-JetBrainsMono.txt">SIL OFL</a>). 한글은 설치된 맑은 고딕/Noto Sans KR 사용.<br>기존 템플릿·빌드 도구 재사용 · made with <a href="https://github.com/caru-ini/stack-diagram">stack-diagram</a> (<a href="source/licenses/stack-diagram-MIT.txt">MIT</a>).</p></footer>
+</main></body></html>

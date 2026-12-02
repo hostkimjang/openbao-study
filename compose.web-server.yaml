@@ -1,0 +1,7 @@
+# 02·08·09장의 첫 기동 때 선택하는 로컬 웹 실습 설정.
+services:
+  bao:
+    environment:
+      BAO_UI: "true"
+    ports:
+      - "127.0.0.1:${OPENBAO_STUDY_UI_PORT:-18202}:8200"

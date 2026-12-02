@@ -1,0 +1,250 @@
+<!DOCTYPE html>
+<html lang="ko"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1.0"><meta name="color-scheme" content="light"><meta name="description" content="디렉터리 0750과 소켓 0660, UID·GID 비교와 API 토큰 검사의 경계를 설명하는 설정 기반 도식."><title>07 · 소켓 접근과 API 권한은 다른 검사다</title><style>
+/* engineered-paper theme (cool near-white, one accent, mono labels)
+ * All colors/fonts flow through the :root tokens — tweak tokens, not scattered values. */
+:root {
+  color-scheme: light;
+  --color-paper:   oklch(98.5% 0.004 250);
+  --color-paper-2: oklch(96.5% 0.005 252);
+  --color-rule:    oklch(93% 0.007 255);    /* graph-paper grid */
+  --color-rule-2:  oklch(83% 0.011 255);    /* hairline borders */
+  --color-muted:   oklch(56% 0.013 255);
+  --color-neutral: oklch(46% 0.015 255);    /* neutral edges */
+  --color-ink-2:   oklch(34% 0.018 257);
+  --color-ink:     oklch(24% 0.020 258);
+  --color-accent:  oklch(58% 0.20 256);     /* primary-flow edges, one signal color */
+  --color-graphite:oklch(24% 0.018 260);    /* dark tile for white/light logos */
+  /* group palette A — warm vendor (e.g. Cloudflare/AWS orange). Retune hue per vendor. */
+  --color-g1:      oklch(68% 0.15 55);
+  --color-g1-soft: oklch(78% 0.12 55);
+  --color-g1-ink:  oklch(52% 0.14 50);
+  --color-g1-tint: oklch(96.5% 0.015 60 / .5);
+  /* group palette B — accent-family (repo/tooling groups) */
+  --color-accent-soft: oklch(58% 0.20 256 / .45);
+  --color-accent-tint: oklch(97% 0.012 256 / .5);
+  /* JP glyphs: name JP faces explicitly — bare sans-serif fallback on Linux picks Chinese-variant CJK */
+  --font-display: "Geist", "Hiragino Sans", "Yu Gothic UI", "Noto Sans CJK JP", "Noto Sans JP", ui-sans-serif, system-ui, sans-serif;
+  --font-body: "Hiragino Sans", "Yu Gothic UI", "Noto Sans CJK JP", "Noto Sans JP", ui-sans-serif, system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, "SF Mono", Menlo, monospace;
+  --space-xs: 4px; --space-sm: 8px; --space-md: 16px; --space-lg: 24px; --space-xl: 40px; --space-2xl: 64px;
+  --radius-card: 10px; --radius-tile: 12px;
+  /* translucent veil behind node label text: matches paper on plain canvas, blends into
+     group tints instead of punching an off-color rectangle through them */
+  --color-veil: oklch(98.5% 0.004 250 / .78);
+}
+@font-face { font-family:"Geist"; font-style:normal; font-weight:100 900; font-display:swap;
+  src:url(data:font/woff2;base64,%%FONT_DISPLAY%%) format("woff2"); }
+@font-face { font-family:"JetBrains Mono"; font-style:normal; font-weight:100 800; font-display:swap;
+  src:url(data:font/woff2;base64,%%FONT_JBM%%) format("woff2"); }
+/* JetBrains Mono reads cramped at 9.5–11px; open every mono label slightly */
+.kicker, .node .role, .el, .legend, .foot { letter-spacing: 0.04em; }
+* { margin:0; padding:0; box-sizing:border-box; }
+html, body { overflow-x: clip; }
+body { background: var(--color-paper); color: var(--color-ink); font-family: var(--font-body); padding: var(--space-xl) var(--space-lg) var(--space-2xl); }
+.page { width: fit-content; max-width: 100%; margin: 0 auto; }
+
+.head { display:grid; grid-template-columns: 1fr auto; gap: var(--space-lg); align-items:end;
+  padding-bottom: var(--space-md); border-bottom: 1px solid var(--color-rule-2); margin-bottom: var(--space-lg); }
+.kicker { font-family: var(--font-mono); font-size:16px;
+  color: var(--color-accent); margin-bottom: var(--space-sm); }
+h1 { font-family: var(--font-display); font-weight: 700; font-size: clamp(22px, 4vw, 30px);
+  letter-spacing: -0.005em; line-height: 1.2; }
+.lede { max-width: 300px; font-size:16px; line-height: 1.7; color: var(--color-neutral); padding-bottom: 2px; }
+@media (max-width: 680px) { .head { grid-template-columns: 1fr; align-items:start; } .lede { max-width:none; } }
+
+.scroller { overflow-x: auto; border: 1px solid var(--color-rule-2); border-radius: var(--radius-card); }
+/* CANVAS SIZE: set width/height here AND on svg.edges AND its viewBox — keep the three in sync */
+.canvas { position: relative; width: 1000px; height: 540px; background: var(--color-paper);
+  background-image:
+    linear-gradient(var(--color-rule) 1px, transparent 1px),
+    linear-gradient(90deg, var(--color-rule) 1px, transparent 1px);
+  background-size: 24px 24px; background-position: -1px -1px; }
+
+.group { position:absolute; border-radius: var(--radius-tile); }
+/* group labels are names like node names (display font), written in the brand's own case.
+   They sit inside the top-left corner, so the border stays unbroken and needs no mask */
+.g-label { position:absolute; top:12px; left:12px; display:flex; align-items:center; gap:6px;
+  font-family: var(--font-display); font-size:16px; font-weight: 600;
+  color: var(--color-neutral); white-space: nowrap; }
+.g-label img { width: 14px; height: 14px; }
+/* group labels sit on the group's tint, not on a white tile: in the dark theme swap in the brand's own
+   dark-theme logo (lt/dk pair), or give a mark with black parts a white plate */
+.g-label img.dk, .tile img.dk { display:none; }
+[data-theme="dark"] .g-label img.lt, [data-theme="dark"] .tile img.lt { display:none; }
+[data-theme="dark"] .g-label img.dk, [data-theme="dark"] .tile img.dk { display:block; }
+[data-theme="dark"] .g-label img.plate { background:#fff; border-radius:3px; padding:2px; width:18px; height:18px; }
+.group.ga { border:1.5px solid var(--color-g1); background: var(--color-g1-tint); }
+.group.ga-nested { border:1.5px dashed var(--color-g1-soft); }
+.group.gb { border:1.5px solid var(--color-accent-soft); background: var(--color-accent-tint); }
+.group.ga > .g-label, .group.ga-nested > .g-label { color: var(--color-g1-ink); }
+.group.gb > .g-label { color: var(--color-accent); }
+.group.aws { border:1.5px solid var(--color-ink); border-radius:0; }
+.group.aws > .g-label { top:-1.5px; left:-1.5px; gap:8px; color: var(--color-ink); }
+.group.aws > .g-label img { width:30px; height:30px; }
+.group.aws.az > .g-label { top:8px; left:12px; }
+.group.aws.region, .group.aws.az { border-color:#00A4A6; border-style:dashed; }
+.group.aws.vpc { border-color:#8C4FFF; }
+.group.aws.private { border-color:#00A4A6; }
+.group.aws.public { border-color:#7AA116; }
+
+.node { position:absolute; width:132px; text-align:center; }
+.tile { width:60px; height:60px; margin:0 auto; border-radius: var(--radius-tile);
+  background:#fff; border:1px solid var(--color-rule-2); display:grid; place-items:center;
+  box-shadow: 0 1px 2px oklch(24% 0.02 258 / 0.05); transition: border-color .15s cubic-bezier(0.16,1,0.3,1); }
+.node:hover .tile { border-color: var(--color-accent); }
+.tile img { width:34px; height:34px; object-fit:contain; }
+.tile.wide img { width:44px; }                       /* wide-aspect logos */
+.tile.dark { background: var(--color-graphite); border-color: var(--color-graphite); }  /* white/light logos */
+.tile.bare { background:none; border:none; box-shadow:none; }
+.tile.bare img { width:60px; height:60px; }
+.tile.bare.res img { width:44px; height:44px; }
+.node .name { font-family: var(--font-display); font-weight:600; font-size:16px; margin-top: var(--space-sm); letter-spacing:0; }
+.node .role { font-family: var(--font-mono); font-size:16px; color: var(--color-muted); margin-top:2px; }
+/* veil behind label spans: crossing edges/grid fade behind text; translucent so it
+   blends into group tints (a solid paper rectangle looks pasted-on inside tinted groups) */
+.node .name span, .node .role span { background: var(--color-veil); backdrop-filter: blur(1.5px);
+  padding: 0 var(--space-xs); border-radius: 3px; -webkit-box-decoration-break: clone; box-decoration-break: clone; }
+
+svg.edges { position:absolute; inset:0; width:1000px; height:540px; pointer-events:none; }
+.e  { stroke: var(--color-accent); stroke-width:1.6; fill:none; }   /* primary flow */
+.n  { stroke: var(--color-neutral); stroke-width:1.4; fill:none; }  /* internal */
+path.aws { stroke: var(--color-ink); stroke-width:1.6; fill:none; }
+.dash { stroke-dasharray:4 5; }                                     /* dev / deploy */
+.el { font-family: var(--font-mono); font-size:16px; fill: var(--color-neutral);
+  paint-order: stroke; stroke: var(--color-paper); stroke-width:4px; stroke-linejoin:round; }  /* halo */
+.el.a { fill: var(--color-accent); }
+
+.legend { display:flex; gap: var(--space-lg); align-items:center; margin-top: var(--space-md);
+  font-family: var(--font-mono); font-size:16px; color: var(--color-muted); flex-wrap:wrap; }
+.legend .sw { display:inline-block; width:30px; vertical-align:middle; margin-right:6px;
+  border-top:1.6px solid var(--color-accent); }
+.legend .sw.n { border-color: var(--color-neutral); border-top-width:1.4px; }
+.legend .sw.dash { border-top-style: dashed; }
+
+.foot { margin-top: var(--space-xl); padding-top: var(--space-md); border-top: 1px solid var(--color-rule-2);
+  display:flex; justify-content:space-between; gap: var(--space-md); flex-wrap:wrap;
+  font-family: var(--font-mono); font-size:16px; color: var(--color-muted); }
+.foot a { color: inherit; text-decoration-color: var(--color-rule-2); text-underline-offset: 2px; }
+.foot a:hover { color: var(--color-accent); }
+
+
+/* Adapted from stack-diagram/assets/template.html. White, Korean, 800px teaching figures.
+   Only assigned draft files own these overrides; shared scripts/CSS/assets are unchanged. */
+:root {
+  color-scheme:light;
+  --color-paper:#ffffff; --color-paper-2:#f5f7fb; --color-rule:#edf0f6;
+  --color-rule-2:#c5cedc; --color-muted:#58657a; --color-neutral:#4b5870;
+  --color-ink:#1c2b42; --color-ink-2:#34435a; --color-accent:#215dc2;
+  --color-accent-soft:#9fbbe6; --color-accent-tint:#eef4ff;
+  --color-g1:#66739a; --color-g1-soft:#c9d0e0; --color-g1-ink:#465579;
+  --color-g1-tint:#f6f7fb; --color-veil:#ffffff;
+  --color-ok:#166845; --color-ok-soft:#edf8f2; --color-ok-rule:#a0cbb5;
+  --color-stop:#a8313a; --color-stop-soft:#fff3f2; --color-stop-rule:#e3b1b5;
+  --font-display:"Geist","Malgun Gothic","Noto Sans KR",system-ui,sans-serif;
+  --font-body:"Geist","Malgun Gothic","Noto Sans KR",system-ui,sans-serif;
+  --font-mono:"JetBrains Mono","Malgun Gothic","Noto Sans KR",monospace;
+}
+html { color-scheme:light; }
+html,body { margin:0; overflow-x:clip; }
+body { padding:24px 16px 36px; background:var(--color-paper); font-size:18px; line-height:1.55; }
+.page { width:802px; max-width:100%; margin:auto; }
+.scroller { width:100%; max-width:100%; overflow-x:auto; border:1px solid var(--color-rule-2); border-radius:10px; }
+.scroller:focus-visible { outline:3px solid var(--color-accent); outline-offset:3px; }
+.canvas { width:800px; height:640px; background:var(--color-paper); background-image:none; overflow:hidden; }
+svg.edges { width:800px; height:640px; z-index:2; }
+.e,.n { stroke-width:2; }
+.stop-edge { stroke:var(--color-stop); }
+.ok-edge { stroke:var(--color-ok); }
+.el { font-family:var(--font-body); font-size:16px; letter-spacing:0; stroke-width:6px; }
+.el.stop { fill:var(--color-stop); }
+.el.ok { fill:var(--color-ok); }
+.at { position:absolute; margin:0; }
+.title { left:28px; top:20px; font-family:var(--font-display); font-size:28px; font-weight:700; line-height:1.3; letter-spacing:-.02em; }
+.meta { left:28px; top:65px; font-size:16px; color:var(--color-muted); line-height:1.45; }
+.evidence { left:28px; top:611px; font-size:16px; color:var(--color-muted); line-height:1.3; }
+.label { font-size:18px; font-weight:650; }
+.small { font-size:16px; color:var(--color-neutral); }
+.mono,code { font-family:var(--font-mono); font-size:16px; letter-spacing:0; }
+.strong { font-size:20px; font-weight:700; }
+.good { color:var(--color-ok); }
+.bad { color:var(--color-stop); }
+.dim { color:var(--color-muted); }
+.panel { position:absolute; border:1.5px solid var(--color-rule-2); border-radius:10px; background:var(--color-paper); }
+.tint { background:var(--color-paper-2); }
+.note { position:absolute; border-radius:8px; background:var(--color-accent-tint); color:var(--color-ink-2); }
+.icon { width:30px; height:30px; object-fit:contain; }
+.reading { padding:24px 4px 0; overflow-wrap:anywhere; }
+.reading h2 { font-size:22px; margin:0 0 12px; }
+.reading p { margin:0 0 14px; }
+.reading ul { margin:0 0 16px; padding-left:24px; }
+.reading li { margin:5px 0; }
+a { color:var(--color-accent); text-underline-offset:3px; }
+.foot { margin-top:22px; padding-top:14px; font-family:var(--font-body); font-size:16px; line-height:1.7; letter-spacing:0; }
+.foot span { max-width:100%; overflow-wrap:anywhere; }
+
+.api-zone { border-color:var(--color-accent-soft); background:var(--color-accent-tint); }
+.subject { position:absolute; left:28px; width:174px; display:flex; gap:10px; align-items:flex-start; }
+.subject .icon { width:26px; height:26px; margin-top:3px; }
+.subject strong { display:block; font-size:20px; line-height:1.4; }
+.subject p { line-height:1.65; }
+.gate { position:absolute; width:150px; height:67px; border:1.5px solid var(--color-rule-2); border-radius:9px; padding:7px 9px; background:var(--color-paper); }
+.gate strong { display:block; font-size:18px; font-weight:700; line-height:1.5; }
+.gate span { display:block; font-size:16px; line-height:1.5; }
+.pass { background:var(--color-ok-soft); border-color:var(--color-ok-rule); color:var(--color-ok); }
+.denied { background:var(--color-stop-soft); border-color:var(--color-stop-rule); color:var(--color-stop); }
+.arrived { background:var(--color-accent-tint); border-color:var(--color-accent-soft); }
+.muted { background:var(--color-paper-2); border-style:dashed; color:var(--color-muted); }
+</style></head><body><main class="page">
+<div class="scroller" tabindex="0" role="region" aria-label="07 · 소켓 접근과 API 권한은 다른 검사다. 좁은 화면에서는 가로로 스크롤하세요."><div class="canvas" role="img" aria-labelledby="figure-title" aria-describedby="figure-description">
+<h1 class="at title" id="figure-title">07 · 소켓 접근과 API 권한은 다른 검사다</h1>
+<p class="at meta">개념·설정 기반 · 실행 캡처 아님 · UID:GID = 사용자 번호:그룹 번호</p>
+<div class="panel tint" style="left:220px;top:105px;width:380px;height:163px;"></div>
+<div class="panel api-zone" style="left:618px;top:105px;width:154px;height:163px;"></div>
+<p class="at label" style="left:28px;top:116px;">요청한 사용자</p>
+<p class="at small" style="left:28px;top:148px;">Linux 컨테이너</p>
+<p class="at small" style="left:28px;top:177px;">UID·GID를 비교 →</p>
+<p class="at label" style="left:234px;top:115px;">1 디렉터리 x</p>
+<p class="at mono" style="left:234px;top:146px;">/run/openbao</p>
+<p class="at strong" style="left:234px;top:174px;">0750</p>
+<p class="at mono" style="left:234px;top:208px;">owner 100</p>
+<p class="at mono" style="left:234px;top:237px;">group 1000</p>
+<p class="at label" style="left:435px;top:115px;">2 소켓 w</p>
+<p class="at mono" style="left:435px;top:146px;">api.sock</p>
+<p class="at strong" style="left:435px;top:174px;">0660</p>
+<p class="at mono" style="left:435px;top:208px;">owner 100</p>
+<p class="at mono" style="left:435px;top:237px;">group 1000</p>
+<img class="at icon" src="%%ICON_auth%%" alt="" style="left:632px;top:117px;width:24px;height:24px;">
+<p class="at label" style="left:664px;top:115px;">3 API</p>
+<p class="at label" style="left:632px;top:152px;">토큰 · 정책</p>
+<p class="at small" style="left:632px;top:192px;">상태 조회: 불필요</p>
+<p class="at small" style="left:632px;top:222px;">비밀 조회: 필요</p>
+<div class="subject" style="top:289px;">
+<img class="icon" src="%%ICON_agent%%" alt=""><div><strong>member</strong><p class="mono">UID 1001</p><p class="mono good">GID 1000</p></div></div>
+<div class="gate pass" style="left:234px;top:301px;"><strong>그룹 r-x</strong><span>x 있음 → 통과</span></div>
+<div class="gate pass" style="left:434px;top:301px;"><strong>그룹 rw-</strong><span>w 있음 → 통과</span></div>
+<div class="gate arrived" style="left:632px;top:301px;width:140px;"><strong>요청 도착</strong><span>내용별 검사</span></div>
+<div class="subject" style="top:397px;">
+<img class="icon" src="%%ICON_app%%" alt=""><div><strong>outsider</strong><p class="mono">UID 1002</p><p class="mono bad">GID 2000</p></div></div>
+<div class="gate denied" style="left:234px;top:409px;"><strong>그 밖 ---</strong><span>x 없음 → 거부</span></div>
+<div class="gate muted" style="left:434px;top:409px;"><strong>미도달</strong><span>w 권한도 없음</span></div>
+<div class="gate muted" style="left:632px;top:409px;width:140px;"><strong>미도달</strong><span>토큰 검사 전</span></div>
+<svg class="edges" viewBox="0 0 800 640" aria-hidden="true"><defs><marker id="ar" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="context-stroke"/></marker></defs>
+<path class="e ok-edge" d="M202 333 H228" marker-end="url(#ar)"/>
+<path class="e ok-edge" d="M390 333 H428" marker-end="url(#ar)"/>
+<path class="e ok-edge" d="M590 333 H626" marker-end="url(#ar)"/>
+<path class="n stop-edge" d="M202 441 H228" marker-end="url(#ar)"/>
+</svg>
+<p class="at label" style="left:28px;top:505px;">outsider는 디렉터리 x와 소켓 w가 모두 없다.</p>
+<p class="at small" style="left:28px;top:535px;">현재 구성은 두 제한을 따로 시험한 결과가 아니다.</p>
+<div class="note" style="left:28px;top:568px;width:744px;height:33px;"></div>
+<p class="at label" style="left:40px;top:570px;">member의 상태 조회 성공 ≠ 비밀값 읽기 권한</p>
+<p class="at evidence">근거: 07장 README 1·3·5절 · compose.yaml · server.hcl</p></div></div>
+<section class="reading" id="figure-description"><h2>그림 읽는 법</h2>
+<p>상단의 숫자는 왼쪽부터 공유 디렉터리, 소켓, OpenBao API의 조건입니다. 아래 member와 outsider의 행을 왼쪽에서 오른쪽으로 따라갑니다. owner는 소유 UID, group은 소유 GID입니다.</p>
+<ul><li><code>/run/openbao</code>는 owner UID 100·group GID 1000·<code>0750</code>입니다. 디렉터리의 <code>x</code>는 그 안의 경로로 접근할 권한입니다. 그룹의 <code>r-x</code>에는 x가 있습니다.</li><li><code>api.sock</code>는 owner UID 100·group GID 1000·<code>0660</code>입니다. 이 Linux의 Unix 스트림 소켓 연결에는 <code>w</code>가 필요합니다. 그룹의 <code>rw-</code>는 이 조건을 만족합니다.</li><li><code>member 1001:1000</code>은 서버와 UID가 달라도 GID 1000이 같아 두 파일 권한 조건을 통과합니다. <code>outsider 1002:2000</code>은 디렉터리 x와 소켓 w가 모두 없으며, 실제 요청은 디렉터리 단계에서 먼저 막혀 API까지 가지 못합니다. 두 제한을 각각 분리해 실행한 실험으로 해석하지 않습니다.</li></ul>
+<p>소켓에 닿은 뒤에도 비밀값 조회는 OpenBao의 토큰·정책 검사를 받아야 합니다. 이 장에서 member가 토큰 없이 성공한 요청은 상태 조회입니다. 이 경계는 호스트 관리자 권한을 차단한다는 뜻이 아닙니다.</p>
+<p>그림은 세 소켓 설정 <code>socket_mode</code>, <code>socket_user</code>, <code>socket_group</code>을 모두 지정한 기본 HCL 기준입니다. <a href="../../07-unix-socket/server-missing-user.hcl">socket_user 누락 비교 설정</a>과 <a href="../../07-unix-socket/compose.missing-user.yaml">비교용 Compose</a>은 README 7절을 참고하세요. 컨테이너별 주소는 <a href="ch07-addresses.html">주소 도식</a>에서 확인할 수 있습니다.</p>
+<p><strong>이 그림은 개념·설정 기반 도식이며 실제 실행 캡처가 아닙니다.</strong> Docker를 실행하지 않고 해당 장 README와 설정을 대조했습니다. 좁은 화면에서는 그림 영역을 가로로 스크롤할 수 있습니다.</p>
+<p>관련 자료: <a href="../../07-unix-socket/README.md">해당 장 README</a> · <a href="../../07-unix-socket/compose.yaml">Compose 설정</a> · <a href="../../07-unix-socket/server.hcl">서버 HCL</a> · <a href="source/ch07-permissions.draft.html">이 그림의 source 초안</a> · <a href="ch07-permissions.png">PNG 원본</a></p></section>
+<footer class="foot"><span>출처: Lucide key-round·bot·app-window (ISC). 기존 아이콘·서체를 재사용했습니다.<br><a href="source/README.md">원본·라이선스 안내</a> · <a href="source/licenses/Lucide-ISC.txt">Lucide ISC</a> · <a href="source/licenses/stack-diagram-MIT.txt">템플릿 MIT</a> · <a href="source/fonts/OFL-Geist.txt">Geist OFL</a> · <a href="source/fonts/OFL-JetBrainsMono.txt">JetBrains Mono OFL</a></span><span>made with <a href="https://github.com/caru-ini/stack-diagram" target="_blank" rel="noopener">stack-diagram</a></span></footer>
+</main></body></html>

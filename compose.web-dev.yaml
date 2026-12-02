@@ -1,0 +1,9 @@
+# 03~05장의 실행 중인 dev 서버에 브라우저를 연결한다.
+# 각 장의 compose.yaml을 첫 번째 -f 파일로 지정한다.
+services:
+  web-ui:
+    image: nginx:alpine
+    ports:
+      - "127.0.0.1:${OPENBAO_STUDY_UI_PORT:-18203}:8080"
+    volumes:
+      - ../scripts/web-ui.nginx.conf:/etc/nginx/conf.d/default.conf:ro

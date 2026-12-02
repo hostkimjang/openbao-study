@@ -1,0 +1,149 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="color-scheme" content="light">
+<meta name="description" content="위의 키가 아래층을 보호합니다 · 이 장의 Shamir 구성">
+<title>02 · 키가 키를 보호하는 계층</title>
+<style>
+:root {
+  color-scheme: light;
+  --color-paper:   oklch(98.5% 0.004 250);
+  --color-paper-2: oklch(96.5% 0.005 252);
+  --color-rule:    oklch(93% 0.007 255);    /* graph-paper grid */
+  --color-rule-2:  oklch(83% 0.011 255);    /* hairline borders */
+  --color-muted:   oklch(56% 0.013 255);
+  --color-neutral: oklch(46% 0.015 255);    /* neutral edges */
+  --color-ink-2:   oklch(34% 0.018 257);
+  --color-ink:     oklch(24% 0.020 258);
+  --color-accent:  oklch(58% 0.20 256);     /* primary-flow edges, one signal color */
+  --color-graphite:oklch(24% 0.018 260);    /* dark tile for white/light logos */
+  /* group palette A — warm vendor (e.g. Cloudflare/AWS orange). Retune hue per vendor. */
+  --color-g1:      oklch(68% 0.15 55);
+  --color-g1-soft: oklch(78% 0.12 55);
+  --color-g1-ink:  oklch(52% 0.14 50);
+  --color-g1-tint: oklch(96.5% 0.015 60 / .5);
+  /* group palette B — accent-family (repo/tooling groups) */
+  --color-accent-soft: oklch(58% 0.20 256 / .45);
+  --color-accent-tint: oklch(97% 0.012 256 / .5);
+  /* JP glyphs: name JP faces explicitly — bare sans-serif fallback on Linux picks Chinese-variant CJK */
+  --font-display: "Geist", "Hiragino Sans", "Yu Gothic UI", "Noto Sans CJK JP", "Noto Sans JP", ui-sans-serif, system-ui, sans-serif;
+  --font-body: "Hiragino Sans", "Yu Gothic UI", "Noto Sans CJK JP", "Noto Sans JP", ui-sans-serif, system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, "SF Mono", Menlo, monospace;
+  --space-xs: 4px; --space-sm: 8px; --space-md: 16px; --space-lg: 24px; --space-xl: 40px; --space-2xl: 64px;
+  --radius-card: 10px; --radius-tile: 12px;
+  /* translucent veil behind node label text: matches paper on plain canvas, blends into
+     group tints instead of punching an off-color rectangle through them */
+  --color-veil: oklch(98.5% 0.004 250 / .78);
+}
+@font-face { font-family:"Geist"; font-style:normal; font-weight:100 900; font-display:swap;
+  src:url(data:font/woff2;base64,%%FONT_DISPLAY%%) format("woff2"); }
+@font-face { font-family:"JetBrains Mono"; font-style:normal; font-weight:100 800; font-display:swap;
+  src:url(data:font/woff2;base64,%%FONT_JBM%%) format("woff2"); }
+/* Adapted from stack-diagram's template: white paper, Korean labels, 16px minimum. */
+:root {
+  color-scheme:light;
+  --color-paper:#fff; --color-paper-2:#f5f7fb; --color-rule:#e8edf4;
+  --color-rule-2:#cbd5e1; --color-muted:#52627a; --color-neutral:#52627a;
+  --color-ink:#192b42; --color-ink-2:#354960; --color-accent:#245cd3;
+  --color-accent-tint:#eef4ff; --color-accent-soft:#b5c9f3;
+  --color-success:#176b52; --color-success-tint:#eef8f3;
+  --color-stop:#a13a32; --color-stop-tint:#fff4f1;
+  --color-veil:#fff;
+  --font-display:"Geist","Malgun Gothic","Noto Sans KR",sans-serif;
+  --font-body:"Malgun Gothic","Noto Sans KR",system-ui,sans-serif;
+  --font-mono:"JetBrains Mono","Malgun Gothic","Noto Sans KR",monospace;
+}
+* { box-sizing:border-box; margin:0; padding:0; }
+html { background:var(--color-paper); }
+body { color:var(--color-ink); background:var(--color-paper); font-family:var(--font-body); padding:24px 16px 48px; font-size:18px; line-height:1.6; }
+.page { width:782px; max-width:100%; margin:0 auto; min-width:0; }
+.scroller { width:100%; max-width:100%; overflow-x:auto; border:1px solid var(--color-rule-2); border-radius:12px; }
+.scroller:focus-visible { outline:3px solid var(--color-accent); outline-offset:3px; }
+.canvas { position:relative; width:780px; height:var(--canvas-height); background:var(--color-paper); isolation:isolate; overflow:hidden; }
+.diagram-head { position:absolute; left:32px; top:22px; right:32px; }
+h1 { font-family:var(--font-display); font-size:27px; font-weight:750; line-height:1.35; letter-spacing:-.5px; }
+.diagram-head p { margin-top:8px; font-size:18px; line-height:1.5; color:var(--color-muted); }
+.edges { position:absolute; inset:0; width:100%; height:100%; pointer-events:none; z-index:0; }
+.e { stroke:var(--color-accent); stroke-width:2; fill:none; }
+.n { stroke:var(--color-neutral); stroke-width:1.8; fill:none; }
+.guide { stroke:var(--color-rule-2); stroke-width:1; stroke-dasharray:4 6; fill:none; }
+.el { font-family:var(--font-body); font-size:18px; fill:var(--color-neutral); paint-order:stroke; stroke:var(--color-paper); stroke-width:7px; stroke-linejoin:round; }
+.el.a { fill:var(--color-accent); }
+.node { position:absolute; z-index:1; border:1.5px solid var(--color-rule-2); border-radius:10px; background:var(--color-paper); padding:12px 16px; }
+.node .name { font-family:var(--font-display); font-weight:650; font-size:20px; line-height:1.4; }
+.node .role { font-size:18px; line-height:1.5; color:var(--color-muted); }
+.node .name span, .node .role span { background:var(--color-veil); }
+.tile { display:grid; place-items:center; width:44px; height:44px; border:1px solid var(--color-rule-2); border-radius:9px; background:var(--color-paper); flex:none; }
+.tile img { width:28px; height:28px; object-fit:contain; }
+.row-node { display:flex; gap:14px; align-items:center; }
+.blue { background:var(--color-accent-tint); border-color:var(--color-accent-soft); }
+.green { background:var(--color-success-tint); border-color:var(--color-success); }
+.red { background:var(--color-stop-tint); border-color:var(--color-stop); }
+.success { color:var(--color-success); }
+.stop { color:var(--color-stop); }
+.accent { color:var(--color-accent); }
+.mono { font-family:var(--font-mono); letter-spacing:0; }
+.small { font-size:16px; }
+.label { position:absolute; z-index:1; font-size:18px; line-height:1.5; }
+.label b { font-size:20px; }
+.badge { display:inline-block; border-radius:6px; padding:2px 10px; font-size:18px; font-weight:650; background:var(--color-paper-2); }
+.canvas-foot { position:absolute; left:32px; right:32px; bottom:18px; padding-top:11px; border-top:1px solid var(--color-rule); font-size:16px; line-height:1.5; color:var(--color-muted); }
+.step { position:absolute; z-index:1; font-size:18px; line-height:1.45; }
+.step b { display:block; font-size:20px; font-family:var(--font-display); }
+.step span { display:block; font-size:16px; color:var(--color-muted); }
+.explanation { padding:24px 2px 0; font-size:18px; line-height:1.85; overflow-wrap:anywhere; }
+.explanation h2 { font-size:22px; margin-bottom:10px; font-family:var(--font-display); }
+.explanation p + p { margin-top:12px; }
+code { font-family:var(--font-mono); font-size:16px; overflow-wrap:anywhere; }
+.explanation code { padding:1px 4px; border-radius:3px; background:var(--color-paper-2); }
+a { color:var(--color-accent); text-underline-offset:3px; }
+.foot { margin-top:24px; padding-top:14px; border-top:1px solid var(--color-rule-2); color:var(--color-muted); font-size:16px; line-height:1.8; overflow-wrap:anywhere; }
+@media (max-width:680px) { body { padding:12px 10px 32px; } }
+
+</style>
+</head>
+<body>
+<main class="page">
+<div class="scroller" tabindex="0" role="region" aria-label="가로로 스크롤할 수 있는 개념 그림">
+<section class="canvas" style="--canvas-height:600px" aria-label="02 · 키가 키를 보호하는 계층" aria-describedby="explanation">
+<header class="diagram-head"><h1>02 · 키가 키를 보호하는 계층</h1><p>위의 키가 아래층을 보호합니다 · 이 장의 Shamir 구성</p></header>
+<svg class="edges" viewBox="0 0 780 600" aria-hidden="true">
+<defs><marker id="ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="context-stroke"/></marker></defs>
+<path class="e" d="M248 198 V224" marker-end="url(#ar)"/>
+<text class="el a" x="270" y="218">감싼다</text>
+<path class="e" d="M248 306 V332" marker-end="url(#ar)"/>
+<text class="el a" x="270" y="326">감싼다</text>
+<path class="e" d="M248 414 V440" marker-end="url(#ar)"/>
+<text class="el a" x="270" y="434">암호화한다</text>
+</svg>
+<div id="unseal-key" class="node row-node blue" style="left:32px;top:122px;width:446px;height:72px"><div class="tile"><img src="%%ICON_auth%%" alt=""></div>
+<div><div class="name">해제 키</div>
+<div class="role">서로 다른 조각을 합쳐 복원</div></div></div>
+<div id="root-key" class="node row-node " style="left:32px;top:230px;width:446px;height:72px"><div class="tile"><img src="%%ICON_auth%%" alt=""></div>
+<div><div class="name">root key</div>
+<div class="role">keyring을 보호하는 내부 암호화 키</div></div></div>
+<div id="keyring" class="node row-node " style="left:32px;top:338px;width:446px;height:72px"><div class="tile"><img src="%%ICON_auth%%" alt=""></div>
+<div><div class="name">keyring의 데이터 키</div>
+<div class="role">KV 값·정책·토큰을 암호화</div></div></div>
+<div id="ciphertext" class="node row-node blue" style="left:32px;top:446px;width:446px;height:72px"><div class="tile"><img src="%%ICON_disk%%" alt=""></div>
+<div><div class="name">저장 암호문</div>
+<div class="role">Raft 저장소 · /openbao/file</div></div></div>
+<div id="root-token" class="node " style="left:514px;top:122px;width:234px;height:224px"><div class="tile" style="margin-bottom:12px"><img src="%%ICON_ops%%" alt=""></div>
+<div class="name">root 토큰</div><p class="role" style="margin-top:10px">API 관리자 인증<br>키 계층과 별개</p><p class="small accent" style="margin-top:16px">봉인 해제 키가 아닙니다</p></div>
+<div class="label " style="left:522px;top:380px;width:218px"><b>봉인 해제 때</b><br>root key·keyring을<br>메모리에 준비합니다.</div>
+<p class="canvas-foot">근거: 02장 §1 · server.hcl / 개념도 · 실행 캡처 아님</p>
+</section>
+</div>
+<section class="explanation" id="explanation"><h2>그림 읽는 법</h2>
+<p>왼쪽을 위에서 아래로 읽습니다. 해제 키는 root key를, root key는 데이터 키 묶음인 keyring을 감쌉니다. keyring의 데이터 키로 KV 값·정책·토큰 같은 장벽 내부 데이터를 암호화합니다. 화살표는 요청 전송이 아니라 보호 관계를 나타냅니다.</p>
+<p>이 Shamir 구성에서는 완성된 해제 키를 서버 저장소에 보관하지 않고 사람이 조각을 보관합니다. root key와 keyring은 각각 위층의 키로 암호화해 저장합니다. 봉인 해제는 필요한 키를 메모리에 준비하는 과정이며 서버 재시작 뒤 다시 필요합니다.</p>
+<p>오른쪽의 root 토큰은 관리자 API 요청의 자격증명입니다. 암호화 키 계층에 참여하지 않으며 그 토큰으로 봉인을 풀 수 없습니다. root 토큰 같은 토큰 데이터도 장벽 내부 저장 시 데이터 키로 보호된다는 사실과 API 인증이라는 용도를 구별합니다.</p>
+<p>근거: <a href="../../02-server-and-unseal/README.md">02장 README §1</a>, <a href="../../02-server-and-unseal/server.hcl">server.hcl의 Raft 경로</a>.</p>
+<p>이 그림은 README·설정에 근거한 개념도이며 실제 실행 캡처가 아닙니다. Docker는 실행하지 않았습니다. <a href="source/ch02-key-hierarchy.draft.html">이 그림의 템플릿 원본</a>을 수정한 뒤 기존 <a href="source/build.py">build.py</a>와 <a href="source/render_png.py">render_png.py</a>로 재생성합니다.</p>
+</section>
+<footer class="foot"><p>개념 아이콘: <a href="https://lucide.dev/">Lucide</a> (<a href="source/licenses/Lucide-ISC.txt">ISC</a>, 기존 자산의 선 색상·두께 조정). 서체: Geist · JetBrains Mono (<a href="source/fonts/OFL-Geist.txt">SIL OFL 1.1</a>, HTML에 포함), 한글은 시스템 맑은 고딕/Noto Sans KR 사용.<br>템플릿·재생성: <a href="source/README.md">source/README.md</a> · made with <a href="https://github.com/caru-ini/stack-diagram">stack-diagram</a> (<a href="source/licenses/stack-diagram-MIT.txt">MIT</a>).</p></footer>
+</main>
+</body>
+</html>

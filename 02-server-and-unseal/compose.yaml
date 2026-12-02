@@ -1,0 +1,16 @@
+# 02장 서버 모드. 데이터는 Raft 저장소 볼륨에 남고, 시작할 때마다 봉인된 상태로 뜬다.
+name: openbao-study-02
+
+services:
+  bao:
+    image: openbao/openbao:2.7.2
+    command: server
+    environment:
+      BAO_ADDR: http://127.0.0.1:8200
+    volumes:
+      - ./server.hcl:/openbao/config/server.hcl:ro
+      # 이미지에 openbao 소유로 만들어진 경로라 새 볼륨도 같은 소유권을 받는다.
+      - bao-data:/openbao/file
+
+volumes:
+  bao-data:

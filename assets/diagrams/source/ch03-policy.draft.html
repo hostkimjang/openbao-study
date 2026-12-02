@@ -1,0 +1,151 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="color-scheme" content="light">
+<meta name="description" content="KV 경로 변환 → 정책 대조 → 허용·거부를 읽는 검사 모형">
+<title>03 · 같은 경로도 읽기와 쓰기 권한은 다릅니다</title>
+<style>
+:root {
+  color-scheme: light;
+  --color-paper:   oklch(98.5% 0.004 250);
+  --color-paper-2: oklch(96.5% 0.005 252);
+  --color-rule:    oklch(93% 0.007 255);    /* graph-paper grid */
+  --color-rule-2:  oklch(83% 0.011 255);    /* hairline borders */
+  --color-muted:   oklch(56% 0.013 255);
+  --color-neutral: oklch(46% 0.015 255);    /* neutral edges */
+  --color-ink-2:   oklch(34% 0.018 257);
+  --color-ink:     oklch(24% 0.020 258);
+  --color-accent:  oklch(58% 0.20 256);     /* primary-flow edges, one signal color */
+  --color-graphite:oklch(24% 0.018 260);    /* dark tile for white/light logos */
+  /* group palette A — warm vendor (e.g. Cloudflare/AWS orange). Retune hue per vendor. */
+  --color-g1:      oklch(68% 0.15 55);
+  --color-g1-soft: oklch(78% 0.12 55);
+  --color-g1-ink:  oklch(52% 0.14 50);
+  --color-g1-tint: oklch(96.5% 0.015 60 / .5);
+  /* group palette B — accent-family (repo/tooling groups) */
+  --color-accent-soft: oklch(58% 0.20 256 / .45);
+  --color-accent-tint: oklch(97% 0.012 256 / .5);
+  /* JP glyphs: name JP faces explicitly — bare sans-serif fallback on Linux picks Chinese-variant CJK */
+  --font-display: "Geist", "Hiragino Sans", "Yu Gothic UI", "Noto Sans CJK JP", "Noto Sans JP", ui-sans-serif, system-ui, sans-serif;
+  --font-body: "Hiragino Sans", "Yu Gothic UI", "Noto Sans CJK JP", "Noto Sans JP", ui-sans-serif, system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, "SF Mono", Menlo, monospace;
+  --space-xs: 4px; --space-sm: 8px; --space-md: 16px; --space-lg: 24px; --space-xl: 40px; --space-2xl: 64px;
+  --radius-card: 10px; --radius-tile: 12px;
+  /* translucent veil behind node label text: matches paper on plain canvas, blends into
+     group tints instead of punching an off-color rectangle through them */
+  --color-veil: oklch(98.5% 0.004 250 / .78);
+}
+@font-face { font-family:"Geist"; font-style:normal; font-weight:100 900; font-display:swap;
+  src:url(data:font/woff2;base64,%%FONT_DISPLAY%%) format("woff2"); }
+@font-face { font-family:"JetBrains Mono"; font-style:normal; font-weight:100 800; font-display:swap;
+  src:url(data:font/woff2;base64,%%FONT_JBM%%) format("woff2"); }
+/* Adapted from stack-diagram's template: white paper, Korean labels, 16px minimum. */
+:root {
+  color-scheme:light;
+  --color-paper:#fff; --color-paper-2:#f5f7fb; --color-rule:#e8edf4;
+  --color-rule-2:#cbd5e1; --color-muted:#52627a; --color-neutral:#52627a;
+  --color-ink:#192b42; --color-ink-2:#354960; --color-accent:#245cd3;
+  --color-accent-tint:#eef4ff; --color-accent-soft:#b5c9f3;
+  --color-success:#176b52; --color-success-tint:#eef8f3;
+  --color-stop:#a13a32; --color-stop-tint:#fff4f1;
+  --color-veil:#fff;
+  --font-display:"Geist","Malgun Gothic","Noto Sans KR",sans-serif;
+  --font-body:"Malgun Gothic","Noto Sans KR",system-ui,sans-serif;
+  --font-mono:"JetBrains Mono","Malgun Gothic","Noto Sans KR",monospace;
+}
+* { box-sizing:border-box; margin:0; padding:0; }
+html { background:var(--color-paper); }
+body { color:var(--color-ink); background:var(--color-paper); font-family:var(--font-body); padding:24px 16px 48px; font-size:18px; line-height:1.6; }
+.page { width:782px; max-width:100%; margin:0 auto; min-width:0; }
+.scroller { width:100%; max-width:100%; overflow-x:auto; border:1px solid var(--color-rule-2); border-radius:12px; }
+.scroller:focus-visible { outline:3px solid var(--color-accent); outline-offset:3px; }
+.canvas { position:relative; width:780px; height:var(--canvas-height); background:var(--color-paper); isolation:isolate; overflow:hidden; }
+.diagram-head { position:absolute; left:32px; top:22px; right:32px; }
+h1 { font-family:var(--font-display); font-size:27px; font-weight:750; line-height:1.35; letter-spacing:-.5px; }
+.diagram-head p { margin-top:8px; font-size:18px; line-height:1.5; color:var(--color-muted); }
+.edges { position:absolute; inset:0; width:100%; height:100%; pointer-events:none; z-index:0; }
+.e { stroke:var(--color-accent); stroke-width:2; fill:none; }
+.n { stroke:var(--color-neutral); stroke-width:1.8; fill:none; }
+.guide { stroke:var(--color-rule-2); stroke-width:1; stroke-dasharray:4 6; fill:none; }
+.el { font-family:var(--font-body); font-size:18px; fill:var(--color-neutral); paint-order:stroke; stroke:var(--color-paper); stroke-width:7px; stroke-linejoin:round; }
+.el.a { fill:var(--color-accent); }
+.node { position:absolute; z-index:1; border:1.5px solid var(--color-rule-2); border-radius:10px; background:var(--color-paper); padding:12px 16px; }
+.node .name { font-family:var(--font-display); font-weight:650; font-size:20px; line-height:1.4; }
+.node .role { font-size:18px; line-height:1.5; color:var(--color-muted); }
+#cli-path, #api-path { padding-top:8px; padding-bottom:8px; }
+.node .name span, .node .role span { background:var(--color-veil); }
+.tile { display:grid; place-items:center; width:44px; height:44px; border:1px solid var(--color-rule-2); border-radius:9px; background:var(--color-paper); flex:none; }
+.tile img { width:28px; height:28px; object-fit:contain; }
+.row-node { display:flex; gap:14px; align-items:center; }
+.blue { background:var(--color-accent-tint); border-color:var(--color-accent-soft); }
+.green { background:var(--color-success-tint); border-color:var(--color-success); }
+.red { background:var(--color-stop-tint); border-color:var(--color-stop); }
+.success { color:var(--color-success); }
+.stop { color:var(--color-stop); }
+.accent { color:var(--color-accent); }
+.mono { font-family:var(--font-mono); letter-spacing:0; }
+.small { font-size:16px; }
+.label { position:absolute; z-index:1; font-size:18px; line-height:1.5; }
+.label b { font-size:20px; }
+.badge { display:inline-block; border-radius:6px; padding:2px 10px; font-size:18px; font-weight:650; background:var(--color-paper-2); }
+.canvas-foot { position:absolute; left:32px; right:32px; bottom:18px; padding-top:11px; border-top:1px solid var(--color-rule); font-size:16px; line-height:1.5; color:var(--color-muted); }
+.step { position:absolute; z-index:1; font-size:18px; line-height:1.45; }
+.step b { display:block; font-size:20px; font-family:var(--font-display); }
+.step span { display:block; font-size:16px; color:var(--color-muted); }
+.explanation { padding:24px 2px 0; font-size:18px; line-height:1.85; overflow-wrap:anywhere; }
+.explanation h2 { font-size:22px; margin-bottom:10px; font-family:var(--font-display); }
+.explanation p + p { margin-top:12px; }
+code { font-family:var(--font-mono); font-size:16px; overflow-wrap:anywhere; }
+.explanation code { padding:1px 4px; border-radius:3px; background:var(--color-paper-2); }
+a { color:var(--color-accent); text-underline-offset:3px; }
+.foot { margin-top:24px; padding-top:14px; border-top:1px solid var(--color-rule-2); color:var(--color-muted); font-size:16px; line-height:1.8; overflow-wrap:anywhere; }
+@media (max-width:680px) { body { padding:12px 10px 32px; } }
+
+</style>
+</head>
+<body>
+<main class="page">
+<div class="scroller" tabindex="0" role="region" aria-label="가로로 스크롤할 수 있는 개념 그림">
+<section class="canvas" style="--canvas-height:640px" aria-label="03 · 같은 경로도 읽기와 쓰기 권한은 다릅니다" aria-describedby="explanation">
+<header class="diagram-head"><h1>03 · 같은 경로도 읽기와 쓰기 권한은 다릅니다</h1><p>KV 경로 변환 → 정책 대조 → 허용·거부를 읽는 검사 모형</p></header>
+<svg class="edges" viewBox="0 0 780 640" aria-hidden="true">
+<defs><marker id="ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="context-stroke"/></marker></defs>
+<path class="e" d="M346 212 H383" marker-end="url(#ar)"/>
+<path class="e" d="M568 248 V278" marker-end="url(#ar)"/>
+<path class="e" d="M390 370 V394 H148 V418" marker-end="url(#ar)"/>
+<path class="e" d="M390 394 V418" marker-end="url(#ar)"/>
+<path class="e" d="M390 394 H632 V418" marker-end="url(#ar)"/>
+</svg>
+<div id="token" class="node blue" style="left:32px;top:112px;width:716px;height:44px"><span style="font-size:18px">요청 토큰 <b>T</b> · <b>app-read</b> + default · 유효한 상태로 가정</span></div>
+<div id="cli-path" class="node " style="left:32px;top:178px;width:308px;height:64px"><div class="small accent">① KV CLI 경로</div>
+<div class="mono" style="font-size:18px">secret/app/db</div></div>
+<div id="api-path" class="node " style="left:390px;top:178px;width:358px;height:64px"><div class="small accent">② KV v2 실제 API 경로</div>
+<div class="mono" style="font-size:18px">secret/data/app/db</div></div>
+<div id="policy" class="node blue" style="left:32px;top:284px;width:716px;height:80px"><div class="name" style="position:absolute;left:16px;top:14px">③ 정책과 대조</div>
+<div class="mono" style="margin-left:194px;font-size:18px">path "secret/data/app/*"<br>capabilities = ["read"]</div></div>
+<div id="get-allowed" class="node green" style="left:32px;top:424px;width:232px;height:116px"><div class="mono small">secret/app/db</div>
+<div class="name" style="margin-top:5px">get · 조회</div>
+<div class="role success" style="margin-top:5px;color:var(--color-success)">read 허용</div></div>
+<div id="put-denied" class="node red" style="left:274px;top:424px;width:232px;height:116px"><div class="mono small">secret/app/db</div>
+<div class="name" style="margin-top:5px">put · 쓰기</div>
+<div class="role stop" style="margin-top:5px;color:var(--color-stop)">read만 허용 · 403</div></div>
+<div id="other-denied" class="node red" style="left:516px;top:424px;width:232px;height:116px"><div class="mono small">secret/other/api</div>
+<div class="name" style="margin-top:5px">get · 규칙 없음</div>
+<div class="role stop" style="margin-top:5px;color:var(--color-stop)">deny · 403</div></div>
+<div class="label " style="left:32px;top:558px;width:716px">허용하려면 <b>경로</b>와 <b>요청 동작</b>이 모두 정책에 맞아야 합니다.</div>
+<p class="canvas-foot">근거: 03장 §3–5 · policies/app-read.hcl / 개념도 · 실행 캡처 아님</p>
+</section>
+</div>
+<section class="explanation" id="explanation"><h2>그림 읽는 법</h2>
+<p>유효한 토큰 <code>T</code>로 KV 요청을 보낸다고 가정하고 위에서 아래로 읽습니다. 토큰에는 이 장의 <code>app-read</code>와 기본 <code>default</code> 정책이 붙습니다. <code>bao kv get secret/app/db</code>의 CLI 경로는 KV v2 값 API의 <code>secret/data/app/db</code>로 연결되며 정책도 이 API 경로를 대상으로 작성합니다.</p>
+<p><code>app-read</code>는 <code>secret/data/app/*</code>에 <code>read</code>만 허용합니다. 그래서 <code>secret/app/db</code> 조회는 허용되고 같은 경로의 <code>bao kv put</code>은 쓰기 권한이 없어 403으로 거부됩니다. <code>secret/other/api</code>는 API 경로 <code>secret/data/other/api</code>에 해당하며 이 토큰의 정책에 허용 규칙이 없어 deny·403입니다. 실패한 쓰기는 저장 값을 바꾸지 않습니다.</p>
+<p>이 그림은 경로와 동작을 함께 대조하는 학습용 모형입니다. 실제 서버 내부의 모든 검사 순서나 CLI의 부수 조회를 재현한 순서도는 아닙니다. 다른 정책을 추가하거나 root 토큰을 사용한 결과로 일반화하지 않습니다. default가 주는 자기 토큰 관리 권한과 KV 읽기 권한도 구별합니다.</p>
+<p>근거: <a href="../../03-policies-and-tokens/README.md">03장 README §3–5</a>, <a href="../../03-policies-and-tokens/policies/app-read.hcl">policies/app-read.hcl</a>.</p>
+<p>이 그림은 README·설정에 근거한 개념도이며 실제 실행 캡처가 아닙니다. Docker는 실행하지 않았습니다. <a href="source/ch03-policy.draft.html">이 그림의 템플릿 원본</a>을 수정한 뒤 기존 <a href="source/build.py">build.py</a>와 <a href="source/render_png.py">render_png.py</a>로 재생성합니다.</p>
+</section>
+<footer class="foot"><p>개념 아이콘: <a href="https://lucide.dev/">Lucide</a> (<a href="source/licenses/Lucide-ISC.txt">ISC</a>, 기존 자산의 선 색상·두께 조정). 서체: Geist · JetBrains Mono (<a href="source/fonts/OFL-Geist.txt">SIL OFL 1.1</a>, HTML에 포함), 한글은 시스템 맑은 고딕/Noto Sans KR 사용.<br>템플릿·재생성: <a href="source/README.md">source/README.md</a> · made with <a href="https://github.com/caru-ini/stack-diagram">stack-diagram</a> (<a href="source/licenses/stack-diagram-MIT.txt">MIT</a>).</p></footer>
+</main>
+</body>
+</html>

@@ -1,0 +1,19 @@
+# 09장 운영 기초. Shamir 해제, 설정 파일로 선언한 감사 장치, 스냅샷과 키 교체를 다룬다.
+name: openbao-study-09
+
+services:
+  bao:
+    image: openbao/openbao:2.7.2
+    command: server
+    environment:
+      BAO_ADDR: http://127.0.0.1:8200
+    volumes:
+      - ./server.hcl:/openbao/config/server.hcl:ro
+      - ./policies:/policies:ro
+      - bao-data:/openbao/file
+      # 이미지에 openbao 소유로 있는 경로라 새 볼륨도 같은 소유권을 받는다.
+      - bao-logs:/openbao/logs
+
+volumes:
+  bao-data:
+  bao-logs:

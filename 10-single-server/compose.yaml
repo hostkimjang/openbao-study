@@ -1,0 +1,97 @@
+# 10장 단일 서버 종합 실습.
+# 운영 API는 Unix 소켓으로만 쓰고, Agent는 기동 준비 때 한 번 실행해 비밀 파일을 만든 뒤 토큰을 회수한다.
+name: openbao-study-10
+
+services:
+  bao:
+    image: openbao/openbao:2.7.2
+    command: server
+    environment:
+      BAO_ADDR: unix:///run/openbao/api.sock
+    volumes:
+      - ./server.hcl:/openbao/config/server.hcl:ro
+      - bao-data:/openbao/file
+      - bao-logs:/openbao/logs
+      - bao-socket:/run/openbao
+
+  # 서버의 /run 같은 tmpfs가 켜져 있는 동안 유지되는 것처럼, 메모리 볼륨을 붙들어 둔다.
+  holder:
+    image: busybox:1.37
+    user: "65534:65534"
+    command: ["sleep", "infinity"]
+    init: true
+    volumes:
+      - agent-auth:/hold/agent-auth:ro
+      - secrets:/hold/secrets:ro
+
+  # 운영자 셸. 소켓으로 접속하고 Agent에 줄 인증 자료를 agent-auth에 쓴다.
+  ops:
+    image: openbao/openbao:2.7.2
+    entrypoint: ["sleep", "infinity"]
+    init: true
+    environment:
+      BAO_ADDR: unix:///run/openbao/api.sock
+    volumes:
+      - ./ops:/ops:ro
+      - ./policies:/policies:ro
+      - bao-socket:/run/openbao
+      - agent-auth:/agent/auth
+
+  # 기동 준비 단계에서 한 번 실행되는 Agent. 소켓 그룹(1000)으로 접속한다.
+  agent:
+    image: openbao/openbao:2.7.2
+    user: "1001:1000"
+    entrypoint: ["sh", "/agent/config/run-once.sh"]
+    environment:
+      BAO_ADDR: unix:///run/openbao/api.sock
+    volumes:
+      - ./agent:/agent/config:ro
+      - bao-socket:/run/openbao
+      - agent-auth:/agent/auth
+      - secrets:/secrets
+    tmpfs:
+      - /agent/token:uid=1001,gid=1000,mode=0700
+    profiles: ["app"]
+
+  # 비밀 파일만 읽는 앱. 소켓 그룹에는 속하지 않고 secrets 그룹(2000)만 가진다.
+  app:
+    image: busybox:1.37
+    user: "1002:2000"
+    init: true
+    command:
+      - sh
+      - -c
+      - |
+        f=/secrets/db.json
+        if [ ! -s "$$f" ]; then echo "app: $$f not found" >&2; exit 78; fi
+        echo "app: started as uid=$$(id -u) gid=$$(id -g)"
+        v=$$(grep -o '"version": [0-9]*' "$$f" | grep -o '[0-9]*$$')
+        echo "app: loaded version=$$v sha256=$$(sha256sum "$$f" | cut -c1-12)"
+        exec sleep infinity
+    volumes:
+      - secrets:/secrets:ro
+    depends_on:
+      agent:
+        condition: service_completed_successfully
+    profiles: ["app"]
+
+volumes:
+  bao-data:
+  bao-logs:
+  # 아래 세 볼륨은 메모리(tmpfs)에 만든다. 서버 재부팅에 해당하는 down에서 내용이 사라진다.
+  bao-socket:
+    driver_opts:
+      type: tmpfs
+      device: tmpfs
+      o: "size=1m,uid=100,gid=1000,mode=0750"
+  agent-auth:
+    driver_opts:
+      type: tmpfs
+      device: tmpfs
+      o: "size=1m,uid=100,gid=1000,mode=0770"
+  # setgid(2)를 걸어 Agent가 만든 파일이 앱 그룹(2000)을 물려받게 한다.
+  secrets:
+    driver_opts:
+      type: tmpfs
+      device: tmpfs
+      o: "size=1m,uid=1001,gid=2000,mode=2750"

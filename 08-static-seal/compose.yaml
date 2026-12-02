@@ -1,0 +1,28 @@
+# 08장 static seal. 설정 파일이 가리키는 키로 root key를 감싸 두고, 시작할 때 자동으로 해제한다.
+name: openbao-study-08
+
+services:
+  # 시험용 키 파일을 만들고 바꾸는 도구. seal-key 볼륨을 root로 다룬다.
+  keytool:
+    image: openbao/openbao:2.7.2
+    user: "0:0"
+    entrypoint: ["sh", "/scripts/keytool.sh"]
+    volumes:
+      - ./keytool.sh:/scripts/keytool.sh:ro
+      - seal-key:/openbao/seal
+    profiles: ["tools"]
+
+  bao:
+    image: openbao/openbao:2.7.2
+    command: server
+    environment:
+      BAO_ADDR: http://127.0.0.1:8200
+    volumes:
+      - ./server.hcl:/openbao/config/server.hcl:ro
+      - bao-data:/openbao/file
+      # 실습이라 키를 디스크 볼륨에 둔다. 데이터와 같은 곳에 둔 키는 보호 효과가 없다(10절).
+      - seal-key:/openbao/seal:ro
+
+volumes:
+  bao-data:
+  seal-key:

@@ -1,0 +1,5 @@
+# 실습 중 호스트로 꺼낸 스냅샷 같은 산출물은 저장소에 넣지 않는다.
+backup/
+*.snap
+.venv-docs/
+__pycache__/

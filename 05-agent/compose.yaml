@@ -1,0 +1,98 @@
+# 05장 Agent. bao(dev 서버), ops(운영자 셸), agent, app(비밀 파일을 읽는 앱)으로 구성한다.
+name: openbao-study-05
+
+services:
+  bao:
+    image: openbao/openbao:2.7.2
+    command: server -dev
+    environment:
+      BAO_DEV_ROOT_TOKEN_ID: root
+      BAO_ADDR: http://127.0.0.1:8200
+
+  # 운영자가 명령을 실행하는 셸. Agent에 넘길 인증 자료를 agent-auth 볼륨에 쓴다.
+  ops:
+    image: openbao/openbao:2.7.2
+    entrypoint: ["sleep", "infinity"]
+    init: true
+    environment:
+      BAO_ADDR: http://bao:8200
+    volumes:
+      - ./policies:/policies:ro
+      - agent-auth:/agent/auth
+
+  # Docker의 tmpfs 볼륨은 그 볼륨을 쓰는 컨테이너가 하나도 없으면 비워진다.
+  # 서버의 /run처럼 켜져 있는 동안 유지되게 하려고, 볼륨을 붙들고만 있는 컨테이너를 둔다.
+  holder:
+    image: busybox:1.37
+    user: "65534:65534"
+    command: ["sleep", "infinity"]
+    init: true
+    volumes:
+      - agent-auth:/hold/agent-auth:ro
+      - secrets:/hold/secrets:ro
+
+  # 계속 실행하는 Agent. 로그인, 토큰 갱신, 템플릿 렌더링을 맡는다.
+  agent:
+    image: openbao/openbao:2.7.2
+    command: agent -config=/agent/config/agent.hcl
+    volumes:
+      - ./agent:/agent/config:ro
+      - agent-auth:/agent/auth
+      - secrets:/secrets
+    tmpfs:
+      # 토큰 sink. 컨테이너가 멈추면 사라진다.
+      - /agent/token:uid=100,gid=1000,mode=0700
+    healthcheck:
+      # 비밀 파일이 있으면 healthy로 본다. 파일이 최신인지까지는 보지 않는다(8절).
+      test: ["CMD", "test", "-s", "/secrets/db.json"]
+      interval: 2s
+      retries: 60
+    profiles: ["agent"]
+
+  # 시작할 때 비밀 파일을 한 번 읽는 앱. 파일의 그룹(GID 1000)으로 실행한다.
+  app:
+    image: busybox:1.37
+    user: "1002:1000"
+    init: true
+    command:
+      - sh
+      - -c
+      - |
+        f=/secrets/db.json
+        echo "app: started as uid=$$(id -u) gid=$$(id -g)"
+        v=$$(grep -o '"version": [0-9]*' "$$f" | grep -o '[0-9]*$$')
+        echo "app: loaded version=$$v sha256=$$(sha256sum "$$f" | cut -c1-12)"
+        exec sleep infinity
+    volumes:
+      - secrets:/secrets:ro
+    depends_on:
+      agent:
+        condition: service_healthy
+    profiles: ["agent"]
+
+  # 한 번만 렌더링하고 끝나는 Agent. 끝날 때 받은 토큰을 회수한다(9절).
+  agent-once:
+    image: openbao/openbao:2.7.2
+    entrypoint: ["sh", "/agent/config/run-once.sh"]
+    environment:
+      BAO_ADDR: http://bao:8200
+    volumes:
+      - ./agent:/agent/config:ro
+      - agent-auth:/agent/auth
+      - secrets:/secrets
+    tmpfs:
+      - /agent/token:uid=100,gid=1000,mode=0700
+    profiles: ["once"]
+
+volumes:
+  # 두 볼륨 모두 메모리(tmpfs)에 만든다. 이 볼륨을 쓰는 컨테이너가 모두 멈추면 내용이 사라진다.
+  agent-auth:
+    driver_opts:
+      type: tmpfs
+      device: tmpfs
+      o: "size=1m,uid=100,gid=1000,mode=0700"
+  secrets:
+    driver_opts:
+      type: tmpfs
+      device: tmpfs
+      o: "size=1m,uid=100,gid=1000,mode=0750"

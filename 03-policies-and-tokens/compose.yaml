@@ -1,0 +1,12 @@
+# 03장 정책과 토큰. 개념에 집중하려고 dev 서버를 쓴다.
+name: openbao-study-03
+
+services:
+  bao:
+    image: openbao/openbao:2.7.2
+    command: server -dev
+    environment:
+      BAO_DEV_ROOT_TOKEN_ID: root
+      BAO_ADDR: http://127.0.0.1:8200
+    volumes:
+      - ./policies:/policies:ro

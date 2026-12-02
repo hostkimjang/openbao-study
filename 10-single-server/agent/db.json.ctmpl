@@ -1,0 +1,3 @@
+{{- with secret "secret/data/app/db" -}}
+{"username": {{ .Data.data.username | toJSON }}, "password": {{ .Data.data.password | toJSON }}, "version": {{ .Data.metadata.version }}}
+{{ end -}}

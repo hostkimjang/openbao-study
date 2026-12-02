@@ -1,0 +1,84 @@
+{
+  "openbao": {
+    "source": "OpenBao official artwork",
+    "url": "https://raw.githubusercontent.com/openbao/artwork/2387118edc846d2ec82ffd72409a3e0fe3be8519/color/openbao-single-color-square.svg",
+    "file": "openbao.svg",
+    "bytes": 8091,
+    "sha256": "764a90d3c7e4d8ce41191447c1ffea62d2d58a83ea9943cf39781c3ad7fce9a2",
+    "license": "CC-BY-4.0",
+    "changes": "none",
+    "commit": "2387118edc846d2ec82ffd72409a3e0fe3be8519"
+  },
+  "ops": {
+    "source": "lucide",
+    "url": "https://cdn.jsdelivr.net/npm/lucide-static/icons/terminal.svg",
+    "file": "ops.svg",
+    "bytes": 337,
+    "sha256": "9dc6eaffeb5136f4007e24ca9a8514f25b9c9973d6217c25524a57d279b4125d",
+    "license": "ISC",
+    "changes": "stroke currentColor -> #3d4660; stroke-width 2 -> 1.7"
+  },
+  "auth": {
+    "source": "lucide",
+    "url": "https://cdn.jsdelivr.net/npm/lucide-static/icons/key-round.svg",
+    "file": "auth.svg",
+    "bytes": 530,
+    "sha256": "49d0ce16a19da2f101b4a7715ebf5fb2b91dfafcc6a88b7ff1245661dfe303e2",
+    "license": "ISC",
+    "changes": "stroke currentColor -> #3d4660; stroke-width 2 -> 1.7"
+  },
+  "agent": {
+    "source": "lucide",
+    "url": "https://cdn.jsdelivr.net/npm/lucide-static/icons/bot.svg",
+    "file": "agent.svg",
+    "bytes": 451,
+    "sha256": "9ca790b2471299089a701c4dabe8a35128bea613c86f35626895d537e595f7de",
+    "license": "ISC",
+    "changes": "stroke currentColor -> #3d4660; stroke-width 2 -> 1.7"
+  },
+  "file": {
+    "source": "lucide",
+    "url": "https://cdn.jsdelivr.net/npm/lucide-static/icons/file-json.svg",
+    "file": "file.svg",
+    "bytes": 616,
+    "sha256": "9188e850ff0ff6386e2516061a03584effb13efcc35f57a0378c00d8216904f8",
+    "license": "ISC",
+    "changes": "stroke currentColor -> #3d4660; stroke-width 2 -> 1.7"
+  },
+  "app": {
+    "source": "lucide",
+    "url": "https://cdn.jsdelivr.net/npm/lucide-static/icons/app-window.svg",
+    "file": "app.svg",
+    "bytes": 407,
+    "sha256": "3777a9faa24de8a4ebc12e289a8a89fe6d200ee71995580d063cd55662ef7044",
+    "license": "ISC",
+    "changes": "stroke currentColor -> #3d4660; stroke-width 2 -> 1.7"
+  },
+  "socket": {
+    "source": "lucide",
+    "url": "https://cdn.jsdelivr.net/npm/lucide-static/icons/plug.svg",
+    "file": "socket.svg",
+    "bytes": 435,
+    "sha256": "40559c6e552da0b7200983be4281001f29c9be21089a788f20f68f78ff3802dc",
+    "license": "ISC",
+    "changes": "stroke currentColor -> #3d4660; stroke-width 2 -> 1.7"
+  },
+  "disk": {
+    "source": "lucide",
+    "url": "https://cdn.jsdelivr.net/npm/lucide-static/icons/hard-drive.svg",
+    "file": "disk.svg",
+    "bytes": 537,
+    "sha256": "f3d09d02a1ef4a221012999fda3b0b16187a0ed1be5b3d5e018be120408520c6",
+    "license": "ISC",
+    "changes": "stroke currentColor -> #3d4660; stroke-width 2 -> 1.7"
+  },
+  "memory": {
+    "source": "lucide",
+    "url": "https://cdn.jsdelivr.net/npm/lucide-static/icons/memory-stick.svg",
+    "file": "memory.svg",
+    "bytes": 590,
+    "sha256": "bcf9a8158d2ff11a007594cd2f5b1cdd4e1ae7d169a6eb33a206759b3c23f53a",
+    "license": "ISC",
+    "changes": "stroke currentColor -> #3d4660; stroke-width 2 -> 1.7"
+  }
+}

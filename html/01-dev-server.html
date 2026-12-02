@@ -1,0 +1,259 @@
+<!doctype html>
+<html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="color-scheme" content="light"><title>01. dev 서버로 KV v2 익히기 | OpenBao 스터디</title>
+<link rel="stylesheet" href="../assets/book.css"><script src="search-index.js" defer></script><script src="../assets/book.js" defer></script></head>
+<body><a class="skip" href="#content">본문으로 건너뛰기</a>
+<header class="topbar"><button id="menu-toggle" type="button" aria-expanded="false" aria-controls="book-nav">목차</button><a class="brand" href="index.html">OpenBao <span>스터디</span></a><span class="edition">2.7.2 실습 노트</span><button id="search-open" type="button">검색 <kbd>/</kbd></button></header>
+<div class="book-layout"><nav id="book-nav" aria-label="책 전체 목차"><p class="book-caption">키 관리 서비스를 앱에 연결하기</p><a href="index.html">OpenBao 스터디</a><p class="nav-group">처음 시작하기</p><a href="00-setup.html">00. 실습 준비</a><a href="01-dev-server.html" aria-current="page">01. dev 서버로 KV v2 익히기</a><a href="02-server-and-unseal.html">02. 서버 모드에서 초기화와 봉인 해제</a><p class="nav-group">앱에 전달하기</p><a href="03-policies-and-tokens.html">03. 정책과 토큰</a><a href="04-approle.html">04. AppRole로 서비스 인증하기</a><a href="05-agent.html">05. Agent로 비밀값을 파일로 전달하기</a><p class="nav-group">연결과 운영</p><a href="06-tls-listener.html">06. TLS 리스너</a><a href="07-unix-socket.html">07. Unix 소켓으로 API 노출 줄이기</a><a href="08-static-seal.html">08. static seal로 자동 해제하기</a><a href="09-operations.html">09. 운영 기초</a><a href="10-single-server.html">10. 단일 서버 종합 실습</a><p class="nav-group">찾아보기</p><a href="appendix-glossary.html">용어 정리</a><a href="appendix-openbao-2.7.2-notes.html">OpenBao 2.7.2에서 확인한 동작</a><a href="appendix-troubleshooting.html">문제 해결</a><p class="nav-group">문서 관리</p><a href="docs-authoring.html">문서와 HTML 책 관리</a><a href="docs-verification.html">문서 개정과 검증 기록</a><a class="source-link" href="../README.md">Markdown 원문</a></nav>
+<main id="content"><div class="reading-meta">개인 학습 프로젝트 · OpenBao 2.7.2 <a href="../01-dev-server/README.md">이 장의 원문</a></div><article><h1 id="01-dev-서버로-kv-v2-익히기">01. dev 서버로 KV v2 익히기</h1>
+<p>데이터베이스 비밀번호를 앱 코드에 직접 적어 두면 비밀번호가 바뀔 때마다 코드를 고쳐야 한다. OpenBao에 값을 보관하면 앱이나 개발 도구가 필요한 순간에 그 값을 조회하도록 구성할 수 있다. 이 장에서는 실제 DB 대신 가짜 비밀번호 하나를 저장하고, 이전 값까지 다시 꺼내 본다.</p>
+<p><a href="00-setup.html">00장</a>에서 Docker와 명령 표기를 준비했다면 시작할 수 있다. 이 장을 마치면 비밀 경로와 필드를 구별하고, CLI와 HTTP API로 같은 값을 읽으며, 버전 삭제와 영구 삭제의 차이를 설명할 수 있다. OpenBao 2.7.2의 dev 서버를 새로 사용하므로 다른 장의 데이터나 토큰은 필요하지 않다. 운영 방식의 초기화와 봉인 해제는 02장에서 다룬다.</p>
+<h2 id="1-알아-둘-개념">1. 알아 둘 개념</h2>
+<p><strong>dev 서버</strong>는 학습용 실행 방식이다. 데이터를 메모리에만 두고, 시작하자마자 초기화와 봉인 해제를 끝낸 뒤 root 토큰을 하나 만든다. 바로 값을 넣어 볼 수 있지만 서버 프로세스가 다시 시작하면 데이터가 사라진다.</p>
+<p>OpenBao에서 값을 저장하고 꺼내는 기능을 <strong>비밀 엔진</strong>이라고 한다. 이 장에서 쓰는 KV는 key-value의 약자로, 이름과 값의 묶음을 저장하는 엔진이다. KV 버전 2, 곧 KV v2는 같은 비밀 경로에 값을 쓸 때마다 버전을 올리고 이전 값도 보관한다.</p>
+<p>OpenBao는 엔진을 특정 경로에 연결해 쓴다. 이 연결을 <strong>마운트</strong>라고 하며 dev 서버는 <code>secret/</code>에 KV v2를 미리 연결해 둔다. 곧 실행할 명령을 예로 들면 다음처럼 읽는다.</p>
+<div class="code-block"><div class="code-head"><span>출력 / 형식 예시</span></div><pre><code class="language-text">secret/app/db                 username=app password=not-a-real-secret-v1
+└ secret/에 연결된 KV 엔진    └ 이 비밀에 함께 저장할 두 필드
+  └ app/db라는 비밀 경로
+</code></pre></div>
+<p><code>secret/app/db</code>는 비밀 하나를 찾아가는 경로이고, <code>username</code>과 <code>password</code>는 그 비밀 안의 필드다. 여기서 password를 바꿔 저장해도 실제 데이터베이스의 비밀번호가 바뀌지는 않는다. 이번에는 OpenBao 안의 값만 다룬다.</p>
+<p>비밀 조회·저장처럼 보호된 API 요청에는 <strong>토큰</strong>이 필요하다. 토큰에 붙은 <strong>정책</strong>이 어떤 경로에서 무엇을 할 수 있는지 정한다. dev 서버의 root 토큰은 모든 권한을 가진 <code>root</code> 정책을 쓴다. 상태 확인과 일부 로그인 API는 토큰 없이 호출할 수 있는 예외다. 정책은 03장에서 직접 만든다.</p>
+<p>CLI에서는 <code>bao kv get secret/app/db</code>처럼 쓰지만 실제 KV v2 API는 값을 다루는 <code>secret/data/app/db</code>와 버전 정보를 다루는 <code>secret/metadata/app/db</code>로 나뉜다. <code>data/</code>는 사용자가 만든 폴더가 아니라 KV v2 API 경로의 일부다. 이 차이는 5절에서 HTTP 요청으로 확인한다.</p>
+<h2 id="2-서버-띄우기">2. 서버 띄우기</h2>
+<p>호스트의 PowerShell에서 저장소 루트를 연다. <code>README.md</code>와 <code>01-dev-server</code> 폴더가 함께 보이는 위치가 루트다.</p>
+<div class="code-block"><div class="code-head"><span>PowerShell · 호스트에서 실행</span><button class="copy" type="button" aria-label="코드 복사">복사</button></div><pre><code class="language-powershell"><span class="nb">cd </span><span class="n">01-dev-server</span>
+<span class="n">docker</span> <span class="n">compose</span> <span class="n">up</span> <span class="n">-d</span>
+</code></pre></div>
+<p><code>cd</code>는 이 장 폴더로 이동한다. <code>docker compose up</code>은 현재 폴더의 <a href="../01-dev-server/compose.yaml">compose.yaml</a>을 읽고 서비스를 만들거나 시작한다. <code>-d</code>는 백그라운드 실행 옵션이므로 명령이 끝나면 같은 터미널을 계속 쓸 수 있다. 이때 명령이 끝났다고 OpenBao의 준비까지 끝난 것은 아니다. 이어서 <code>bao</code> 서비스의 로그를 본다.</p>
+<div class="code-block"><div class="code-head"><span>PowerShell · 호스트에서 실행</span><button class="copy" type="button" aria-label="코드 복사">복사</button></div><pre><code class="language-powershell"><span class="n">docker</span> <span class="n">compose</span> <span class="n">logs</span> <span class="n">bao</span>
+</code></pre></div>
+<p>로그에 아래 줄이 보이면 이 장의 dev 서버가 준비된 것이다. 아직 보이지 않으면 잠시 뒤 같은 로그 명령으로 다시 확인한다. 컨테이너가 종료됐거나 오류가 반복되면 다음 로그인 단계로 넘어가지 말고 <a href="appendix-troubleshooting.html#1-서버-상태와-접속">문제 해결</a>을 확인한다.</p>
+<div class="code-block"><div class="code-head"><span>출력 / 형식 예시</span></div><pre><code class="language-text">Root Token: root
+WARNING! dev mode is enabled! In this mode, OpenBao runs entirely in-memory
+</code></pre></div>
+<p>첫 줄은 실습에서 쓸 root 토큰이 <code>root</code>라는 뜻이다. 두 번째 줄은 메모리 기반 dev 모드라는 경고다. dev 서버는 해제 키도 출력하지만 이 장에서는 사용할 일이 없다.</p>
+<p>Compose 설정에서 <code>command: server -dev</code>가 실행 모드를 고른다. <code>environment</code> 아래의 <code>BAO_DEV_ROOT_TOKEN_ID: root</code>는 매번 생성할 dev root 토큰의 값을 고정하고, <code>BAO_ADDR</code>은 컨테이너 안의 CLI가 접속할 서버 주소를 정한다. <code>BAO_ADDR</code> 자체가 토큰을 제공하는 것은 아니다.</p>
+<p><code>ports</code>의 <code>127.0.0.1:8200:8200</code>은 호스트의 127.0.0.1 주소, 호스트의 8200 포트, 컨테이너의 8200 포트 순이다. 호스트에서 HTTP API와 웹 UI에 접속하려고 이 연결을 둔다. 포트 사용 중 오류가 나면 기존 프로그램을 임의로 종료하지 말고 <a href="appendix-troubleshooting.html#1-서버-상태와-접속">포트 충돌 안내</a>를 따른다.</p>
+<p>웹 실습도 지금 실행한 dev 서버를 그대로 쓴다. 추가 설정 없이 브라우저에서 바로 접속한다. 서버를 재시작하면 메모리에 저장한 값이 사라진다. <a href="http://localhost:8200/ui/">01장 웹 UI</a></p>
+<h2 id="3-상태-확인과-로그인">3. 상태 확인과 로그인</h2>
+<p>호스트 PowerShell에서 실행 중인 <code>bao</code> 컨테이너의 셸을 연다.</p>
+<div class="code-block"><div class="code-head"><span>PowerShell · 호스트에서 실행</span><button class="copy" type="button" aria-label="코드 복사">복사</button></div><pre><code class="language-powershell"><span class="n">docker</span> <span class="n">compose</span> <span class="n">exec</span> <span class="n">bao</span> <span class="n">sh</span>
+</code></pre></div>
+<p><code>exec</code>는 이미 실행 중인 서비스 안에서 명령을 실행한다. 여기서는 <code>sh</code>라는 셸을 열었으므로, <code>exit</code>로 나올 때까지 다음 <code>sh</code> 코드 블록을 이 컨테이너 안에서 실행한다.</p>
+<div class="code-block"><div class="code-head"><span>sh · 컨테이너 안에서 실행</span><button class="copy" type="button" aria-label="코드 복사">복사</button></div><pre><code class="language-sh">bao<span class="w"> </span>status
+</code></pre></div>
+<div class="code-block"><div class="code-head"><span>출력 / 형식 예시</span></div><pre><code class="language-text">Seal Type       shamir
+Initialized     true
+Sealed          false
+Storage Type    inmem
+</code></pre></div>
+<p><code>Initialized true</code>는 최초 초기화가 끝났고 <code>Sealed false</code>는 봉인이 풀렸다는 뜻이다. <code>Storage Type inmem</code>은 메모리에만 저장한다는 뜻이다. dev 모드가 이 준비를 자동으로 했다. <code>shamir</code>는 봉인 방식 이름으로, 02장에서 키 조각을 직접 넣으며 배운다.</p>
+<p>이제 같은 컨테이너 셸에서 토큰을 CLI에 저장한다.</p>
+<div class="code-block"><div class="code-head"><span>sh · 컨테이너 안에서 실행</span><button class="copy" type="button" aria-label="코드 복사">복사</button></div><pre><code class="language-sh">bao<span class="w"> </span>login<span class="w"> </span>root
+</code></pre></div>
+<p>여기서 <code>root</code>는 비밀번호나 리눅스 사용자 이름이 아니라 2절에서 본 토큰 문자열이다. <code>bao login</code>은 이미 받은 토큰을 <code>~/.vault-token</code>에 저장하고 이후 CLI 요청에서 쓰게 한다. <code>~</code>는 CLI를 실행하는 사용자의 홈 디렉터리이며 이 컨테이너에서는 <code>/home/openbao/.vault-token</code>이다. 호스트 Windows의 파일이 아니다. <code>.vault-token</code>이라는 이름은 OpenBao에서도 사용하는 CLI 토큰 파일명이다.</p>
+<div class="code-block"><div class="code-head"><span>sh · 컨테이너 안에서 실행</span><button class="copy" type="button" aria-label="코드 복사">복사</button></div><pre><code class="language-sh">bao<span class="w"> </span>secrets<span class="w"> </span>list
+</code></pre></div>
+<p>이 명령은 서버에 마운트된 비밀 엔진 목록을 보여 준다. 결과에서 <code>Path</code>가 <code>secret/</code>인 줄의 <code>Type</code>이 <code>kv</code>인지 확인한다. 이 목록의 <code>kv</code>만으로 v2까지 구별하는 것은 아니다. 이 장의 dev 서버는 그 엔진을 KV v2로 준비한다.</p>
+<blockquote>
+<p><strong>잠깐: 봉인 해제와 로그인은 다르다</strong></p>
+<p>봉인 해제는 서버가 저장소를 복호화해 서비스할 수 있게 하는 작업이다. 로그인은 CLI가 요청할 때 사용할 토큰을 준비하는 작업이다. 이 장에서는 dev 모드가 전자를 대신했고 방금 직접 후자를 했다.</p>
+</blockquote>
+<h2 id="4-값을-쓰고-버전-보기">4. 값을 쓰고 버전 보기</h2>
+<p>목표는 <code>secret/app/db</code>에 두 버전을 만드는 것이다. <strong>각 버전은 셸이나 웹 중 한 곳에서만 저장한다.</strong> 이미 셸로 두 버전을 만들었다면 웹에서는 6절의 조회만 한다.</p>
+<p><strong>웹에서 저장할 때</strong>는 브라우저의 로그인 화면에서 Namespace를 비워 두고 <strong>Method → Token</strong>을 선택해 <code>root</code>로 로그인한다. 컨테이너 셸은 열어 둔다.</p>
+<ol>
+<li><strong>Secrets Engines → secret/</strong>에서 <strong>Create secret</strong>을 연다. <strong>Path for this secret</strong>에 엔진 안의 경로인 <code>app/db</code>를 넣는다.</li>
+<li><strong>Secret data</strong> 첫 줄에 키 <code>username</code>과 값 <code>app</code>을 넣는다. <strong>Add</strong>로 줄을 추가해 키 <code>password</code>와 값 <code>not-a-real-secret-v1</code>을 넣고 <strong>Save</strong>를 누른다. 이제 이 경로에 버전 1이 있다.</li>
+<li><code>app/db</code>의 <strong>Secret</strong> 탭에서 <strong>Create new version</strong>을 연다. <code>username</code>은 <code>app</code>으로 두고 <code>password</code>를 <code>not-a-real-secret-v2</code>로 바꾼 뒤 한 번 저장한다. <strong>Version 2</strong> 메뉴에서 <strong>Version 1</strong>도 선택해 이전 값을 읽어 본다.</li>
+</ol>
+<p>처음 저장할 때는 경로와 두 필드를 채운다. 다음 그림의 새 버전 편집 화면에서는 같은 경로에서 비밀번호만 바뀐다.</p>
+<p><a class="figure-open" href="../assets/screenshots/01-create-kv.png" target="_blank" rel="noopener"><img alt="Create secret에서 app/db 경로와 username·password 두 필드를 채운 모습" src="../assets/screenshots/01-create-kv.png" /><span class="screen-caption" aria-hidden="true">Create secret에서 app/db 경로와 username·password 두 필드를 채운 모습</span><span>원본 크기로 보기 ↗</span></a></p>
+<p><a class="figure-open" href="../assets/screenshots/01-edit-kv.png" target="_blank" rel="noopener"><img alt="Create new version에서 기존 비밀의 password를 v2로 고친 모습" src="../assets/screenshots/01-edit-kv.png" /><span class="screen-caption" aria-hidden="true">Create new version에서 기존 비밀의 password를 v2로 고친 모습</span><span>원본 크기로 보기 ↗</span></a></p>
+<p>웹에서 두 번 저장했다면 아래 두 <code>bao kv put</code>은 건너뛰고 컨테이너 셸에서 <code>bao kv get secret/app/db</code>부터 실행한다. <a href="https://github.com/openbao/openbao/blob/v2.7.2/ui/app/templates/components/secret-create-or-update.hbs">OpenBao 2.7.2 KV 입력 화면</a></p>
+<p><strong>셸에서 저장할 때</strong>는 먼저 비밀 경로 하나에 두 필드를 쓴다.</p>
+<div class="code-block"><div class="code-head"><span>sh · 컨테이너 안에서 실행</span><button class="copy" type="button" aria-label="코드 복사">복사</button></div><pre><code class="language-sh">bao<span class="w"> </span>kv<span class="w"> </span>put<span class="w"> </span>secret/app/db<span class="w"> </span><span class="nv">username</span><span class="o">=</span>app<span class="w"> </span><span class="nv">password</span><span class="o">=</span>not-a-real-secret-v1
+</code></pre></div>
+<p><code>kv put</code>은 지정한 경로에 필드 묶음을 저장한다. <code>username=app</code>과 <code>password=...</code>는 필드 이름과 값이다. 다음 명령은 같은 경로에 값을 다시 쓴다.</p>
+<div class="code-block"><div class="code-head"><span>sh · 컨테이너 안에서 실행</span><button class="copy" type="button" aria-label="코드 복사">복사</button></div><pre><code class="language-sh">bao<span class="w"> </span>kv<span class="w"> </span>put<span class="w"> </span>secret/app/db<span class="w"> </span><span class="nv">username</span><span class="o">=</span>app<span class="w"> </span><span class="nv">password</span><span class="o">=</span>not-a-real-secret-v2
+</code></pre></div>
+<p>두 번째 <code>put</code>의 결과에서 <code>version 2</code>를 찾는다. <code>put</code>은 그 경로의 필드 묶음을 새 버전으로 저장하므로 이번에도 두 필드를 모두 적었다.</p>
+<p><strong>셸과 웹에서 저장한 결과는 같은 조회 명령으로 확인한다.</strong></p>
+<div class="code-block"><div class="code-head"><span>sh · 컨테이너 안에서 실행</span><button class="copy" type="button" aria-label="코드 복사">복사</button></div><pre><code class="language-sh">bao<span class="w"> </span>kv<span class="w"> </span>get<span class="w"> </span>secret/app/db
+</code></pre></div>
+<p><code>kv get</code>은 버전을 따로 고르지 않으면 최신 버전을 읽으므로 <code>password</code>에 <code>not-a-real-secret-v2</code>가 나온다.</p>
+<p>이전 값은 버전 번호를 지정해 읽는다.</p>
+<div class="code-block"><div class="code-head"><span>sh · 컨테이너 안에서 실행</span><button class="copy" type="button" aria-label="코드 복사">복사</button></div><pre><code class="language-sh">bao<span class="w"> </span>kv<span class="w"> </span>get<span class="w"> </span>-version<span class="o">=</span><span class="m">1</span><span class="w"> </span>-field<span class="o">=</span>password<span class="w"> </span>secret/app/db
+</code></pre></div>
+<p><code>-version=1</code>은 1번 버전을 고르고 <code>-field=password</code>는 응답에서 password 값 하나만 출력한다. 따라서 결과는 <code>not-a-real-secret-v1</code>이다. <code>-field</code>는 표 전체 대신 값만 받아야 하는 스크립트에도 유용하다.</p>
+<div class="code-block"><div class="code-head"><span>sh · 컨테이너 안에서 실행</span><button class="copy" type="button" aria-label="코드 복사">복사</button></div><pre><code class="language-sh">bao<span class="w"> </span>kv<span class="w"> </span>metadata<span class="w"> </span>get<span class="w"> </span>secret/app/db
+</code></pre></div>
+<p><code>metadata get</code>은 저장한 비밀의 버전 정보를 조회한다. <code>current_version 2</code>와 버전별 생성 시각을 확인한다. 버전은 이 비밀 경로에 매겨지는 번호이며 서버 전체의 공통 변경 번호가 아니다.</p>
+<p>이 절을 다시 실행해 이미 3번 이상 버전이 만들어졌다면 뒤의 버전 1·2 실험과 상태가 달라진다. 적힌 출력은 빈 dev 서버에서 한 번 순서대로 실행한 경우를 기준으로 읽는다.</p>
+<h2 id="5-cli-요청을-http-api로-보기">5. CLI 요청을 HTTP API로 보기</h2>
+<p>CLI도 내부에서는 HTTP API를 호출한다. 컨테이너 셸에서 <code>-output-curl-string</code>을 붙이면 해당 조회를 curl로 표현한 문자열을 볼 수 있다. 출력된 문자열을 실행하는 단계는 아니다.</p>
+<div class="code-block"><div class="code-head"><span>sh · 컨테이너 안에서 실행</span><button class="copy" type="button" aria-label="코드 복사">복사</button></div><pre><code class="language-sh">bao<span class="w"> </span>kv<span class="w"> </span>get<span class="w"> </span>-output-curl-string<span class="w"> </span>secret/app/db
+</code></pre></div>
+<div class="code-block"><div class="code-head"><span>출력 / 형식 예시</span></div><pre><code class="language-text">curl -H "X-Vault-Request: true" -H "X-Vault-Token: $(bao print token)" "http://127.0.0.1:8200/v1/secret/data/app/db"
+</code></pre></div>
+<p>curl은 HTTP 요청을 보내는 도구이고 <code>-H</code>는 요청 헤더를 하나 추가하는 옵션이다. 여기서는 다음 부분을 읽으면 된다.</p>
+<ul>
+<li><code>X-Vault-Token</code> 헤더에 인증 토큰을 보낸다. 헤더 이름에는 Vault라는 이름이 남아 있다.</li>
+<li><code>$(bao print token)</code>은 sh가 괄호 안 명령의 출력으로 그 자리를 채우는 명령 치환이다. <code>bao print token</code>은 CLI가 사용할 토큰을 출력하므로 실제 토큰이 든 명령이나 화면을 공유하지 않는다.</li>
+<li><code>X-Vault-Request: true</code>도 CLI가 만든 요청에 포함된 헤더다. 비밀 조회를 인증하는 토큰 헤더와 구분한다.</li>
+<li>URL의 <code>/v1/</code>은 HTTP API의 경로 접두사다. KV <strong>v2</strong>와 다른 구분이므로 KV v2를 쓴다고 URL을 <code>/v2/</code>로 바꾸지 않는다.</li>
+<li><code>secret/data/app/db</code>는 값 조회용 KV v2 API 경로다. CLI에서 생략했던 <code>data/</code>가 여기 나타난다.</li>
+</ul>
+<p>이 이미지에는 curl이 없다. 컨테이너에 도구를 설치하는 대신 호스트 PowerShell에서 같은 요청을 보낸다. 먼저 컨테이너 셸을 나온다.</p>
+<div class="code-block"><div class="code-head"><span>sh · 컨테이너 안에서 실행</span><button class="copy" type="button" aria-label="코드 복사">복사</button></div><pre><code class="language-sh"><span class="nb">exit</span>
+</code></pre></div>
+<p>이제 호스트 PowerShell은 <code>01-dev-server</code> 폴더에 있다. 컨테이너 안의 127.0.0.1은 그 컨테이너 자신이고 호스트의 127.0.0.1은 호스트 자신이다. 같은 문자열이지만 서로 다른 공간이며, 2절의 포트 연결 덕분에 호스트에서도 서버에 닿는다.</p>
+<div class="code-block"><div class="code-head"><span>PowerShell · 호스트에서 실행</span><button class="copy" type="button" aria-label="코드 복사">복사</button></div><pre><code class="language-powershell"><span class="nv">$headers</span> <span class="p">=</span> <span class="p">@{</span> <span class="s1">'X-Vault-Token'</span> <span class="p">=</span> <span class="s1">'root'</span> <span class="p">}</span>
+<span class="nv">$r</span> <span class="p">=</span> <span class="nb">Invoke-RestMethod</span> <span class="n">-Uri</span> <span class="n">http</span><span class="p">://</span><span class="n">127</span><span class="p">.</span><span class="n">0</span><span class="p">.</span><span class="n">0</span><span class="p">.</span><span class="n">1</span><span class="p">:</span><span class="n">8200</span><span class="p">/</span><span class="n">v1</span><span class="p">/</span><span class="n">secret</span><span class="p">/</span><span class="n">data</span><span class="p">/</span><span class="n">app</span><span class="p">/</span><span class="n">db</span> <span class="n">-Headers</span> <span class="nv">$headers</span>
+<span class="nv">$r</span><span class="p">.</span><span class="n">data</span><span class="p">.</span><span class="n">data</span>
+<span class="nv">$r</span><span class="p">.</span><span class="n">data</span><span class="p">.</span><span class="n">metadata</span><span class="p">.</span><span class="n">version</span>
+</code></pre></div>
+<p><code>$headers</code>는 PowerShell 변수다. <code>@{ 이름 = 값 }</code>은 이름과 값의 묶음인 해시 테이블을 만들고, 여기서는 보낼 헤더 목록을 담는다. <code>Invoke-RestMethod</code>는 <code>-Uri</code>의 URL에 HTTP 요청을 보내고 JSON 응답을 PowerShell 객체로 바꾼다. <code>-Headers</code>에는 준비한 헤더 묶음을 넘긴다.</p>
+<p>응답에서 바깥 <code>data</code> 아래의 <code>data</code>에는 username·password 같은 저장 필드가, <code>metadata</code>에는 버전 정보가 있다. 따라서 <code>$r.data.data</code>는 필드 묶음을, <code>$r.data.metadata.version</code>은 버전 번호를 꺼낸다.</p>
+<p>이전 버전도 HTTP로 읽는다.</p>
+<div class="code-block"><div class="code-head"><span>PowerShell · 호스트에서 실행</span><button class="copy" type="button" aria-label="코드 복사">복사</button></div><pre><code class="language-powershell"><span class="p">(</span><span class="nb">Invoke-RestMethod</span> <span class="n">-Uri</span> <span class="s1">'http://127.0.0.1:8200/v1/secret/data/app/db?version=1'</span> <span class="n">-Headers</span> <span class="nv">$headers</span><span class="p">).</span><span class="n">data</span><span class="p">.</span><span class="n">data</span><span class="p">.</span><span class="n">password</span>
+</code></pre></div>
+<p><code>?version=1</code>은 URL의 질의 매개변수로 CLI의 <code>-version=1</code>에 해당한다. 괄호 안에서 요청한 뒤 괄호 밖의 <code>.data.data.password</code>로 응답 속성을 따라간다. 앞의 두 출력과 이 출력을 순서대로 보면 다음과 같다.</p>
+<div class="code-block"><div class="code-head"><span>출력 / 형식 예시</span></div><pre><code class="language-text">password             username
+--------             --------
+not-a-real-secret-v2 app
+2
+not-a-real-secret-v1
+</code></pre></div>
+<p>첫 묶음은 최신 필드, 그다음 <code>2</code>는 최신 버전 번호, 마지막 줄은 지정한 1번 버전의 비밀번호다.</p>
+<p>이번에는 일부러 틀린 토큰을 보낸다. 다음 명령은 거부 응답을 확인하려는 실험이므로 오류가 나오는 것이 정상이다.</p>
+<div class="code-block"><div class="code-head"><span>PowerShell · 호스트에서 실행</span><button class="copy" type="button" aria-label="코드 복사">복사</button></div><pre><code class="language-powershell"><span class="nb">Invoke-RestMethod</span> <span class="n">-Uri</span> <span class="n">http</span><span class="p">://</span><span class="n">127</span><span class="p">.</span><span class="n">0</span><span class="p">.</span><span class="n">0</span><span class="p">.</span><span class="n">1</span><span class="p">:</span><span class="n">8200</span><span class="p">/</span><span class="n">v1</span><span class="p">/</span><span class="n">secret</span><span class="p">/</span><span class="n">data</span><span class="p">/</span><span class="n">app</span><span class="p">/</span><span class="n">db</span> <span class="n">-Headers</span> <span class="p">@{</span> <span class="s1">'X-Vault-Token'</span> <span class="p">=</span> <span class="s1">'wrong'</span> <span class="p">}</span>
+</code></pre></div>
+<p>HTTP 403과 <code>permission denied</code>가 담긴 오류를 확인한다. PowerShell 버전에 따라 오류를 표시하는 모양은 다를 수 있다. 이 거부는 서버 중단이 아니라 잘못된 토큰으로 보호된 경로를 요청한 결과다. 정상 요청에는 다시 <code>root</code>가 든 <code>$headers</code>를 사용한다.</p>
+<p>토큰 없이 부를 수 있는 상태 확인 API도 호출한다.</p>
+<div class="code-block"><div class="code-head"><span>PowerShell · 호스트에서 실행</span><button class="copy" type="button" aria-label="코드 복사">복사</button></div><pre><code class="language-powershell"><span class="nb">Invoke-RestMethod</span> <span class="n">-Uri</span> <span class="n">http</span><span class="p">://</span><span class="n">127</span><span class="p">.</span><span class="n">0</span><span class="p">.</span><span class="n">0</span><span class="p">.</span><span class="n">1</span><span class="p">:</span><span class="n">8200</span><span class="p">/</span><span class="n">v1</span><span class="p">/</span><span class="n">sys</span><span class="p">/</span><span class="n">health</span>
+</code></pre></div>
+<p>결과에서 <code>initialized : True</code>, <code>sealed : False</code>, <code>version : 2.7.2</code>를 확인한다. 이 API는 로드밸런서나 모니터링이 서버 상태를 살필 때 사용한다. 상태 조회가 된다고 비밀값 조회 권한까지 생기는 것은 아니다.</p>
+<h2 id="6-웹-ui-둘러보기선택">6. 웹 UI 둘러보기(선택)</h2>
+<p>4절에서 셸이나 웹으로 만든 <code>secret/app/db</code>의 두 버전을 화면에서 비교한다. 여기서는 두 버전을 조회만 한다.</p>
+<p>아래 그림은 <strong>2026-11-12에 OpenBao 2.7.2 전용 격리 서버의 18200 포트에서 가짜 v1·v2 값으로 촬영한 화면</strong>이다. 실습에서는 2절에서 띄운 서버의 <strong><code>http://localhost:8200/ui/</code></strong>를 사용한다.</p>
+<p><strong>1단계: 토큰으로 로그인한다</strong></p>
+<p>호스트 브라우저에서 <code>http://localhost:8200/ui/</code>를 연다. 이미 로그인했다면 2단계로 간다. 로그인 화면에서는 Namespace를 비워 두고 Method에서 Token을 고른다. Token 입력란에 실습 토큰 <code>root</code>를 넣고 <strong>Sign In</strong>을 누른다.</p>
+<p><a class="figure-open" href="../assets/screenshots/01-login.png" target="_blank" rel="noopener"><img alt="OpenBao 2.7.2 로그인 화면. Namespace는 빈칸이고 Method는 Token을 선택한다." src="../assets/screenshots/01-login.png" /><span class="screen-caption" aria-hidden="true">OpenBao 2.7.2 로그인 화면. Namespace는 빈칸이고 Method는 Token을 선택한다.</span><span>원본 크기로 보기 ↗</span></a></p>
+<p>이 UI는 토큰을 영구 저장하지 않는다는 경고를 표시한다. 새로고침하면 다시 로그인해야 하므로 같은 실습 토큰으로 로그인한다. 새로고침 뒤 로그인 화면이 나왔다고 서버 데이터까지 사라진 것은 아니다.</p>
+<p>화면 자체가 열리지 않으면 2절의 서버 로그와 호스트 포트 연결부터 확인한다. 토큰이 거부되면 Method와 입력값을 확인한다. 이번 dev 서버의 토큰은 초기화에서 받은 임의 문자열이 아니라 Compose에 고정한 <code>root</code>다.</p>
+<p><strong>2단계: 비밀 엔진에서 app/db로 이동한다</strong></p>
+<p>로그인 후 <strong>Secrets Engines</strong> 화면에서 <code>secret/</code>을 선택한다. 이어서 <code>app/</code>을 열고 <code>db</code>를 선택한다. UI는 엔진 안의 경로를 탐색하도록 구성되어 있다.</p>
+<p><a class="figure-open" href="../assets/screenshots/01-engines.png" target="_blank" rel="noopener"><img alt="Secrets Engines에서 secret/ KV 엔진을 선택하는 화면." src="../assets/screenshots/01-engines.png" /><span class="screen-caption" aria-hidden="true">Secrets Engines에서 secret/ KV 엔진을 선택하는 화면.</span><span>원본 크기로 보기 ↗</span></a></p>
+<p>CLI의 <code>secret/app/db</code>에서 <code>secret/</code>은 엔진이고 <code>app/db</code>는 그 안의 비밀 경로다. UI의 경로에 API용 <code>data/</code>를 직접 넣지 않는다. <code>data/</code>는 HTTP API가 사용하는 경로 구분이며 UI의 앱 경로는 <code>app/db</code>다.</p>
+<p><strong>3단계: Secret 탭에서 최신 버전을 읽는다</strong></p>
+<p><code>db</code>의 <strong>Secret</strong> 탭에는 <code>password</code>와 <code>username</code> 필드가 마스킹되어 보이고, 현재 버전은 <strong>Version 2</strong>로 표시된다. 4절에서 두 번 저장했으므로 최신 버전이 2인 것이다. 마스킹은 화면에서 값을 가리는 표시다. 앞에서 CLI로 읽은 비밀과 별개의 값이 아니다.</p>
+<p><a class="figure-open" href="../assets/screenshots/01-secret.png" target="_blank" rel="noopener"><img alt="app/db의 Secret 탭. password와 username이 마스킹되어 있고 Version 2가 선택되어 있다." src="../assets/screenshots/01-secret.png" /><span class="screen-caption" aria-hidden="true">app/db의 Secret 탭. password와 username이 마스킹되어 있고 Version 2가 선택되어 있다.</span><span>원본 크기로 보기 ↗</span></a></p>
+<p>버전 번호가 다르거나 경로가 보이지 않으면 로그인 토큰, 선택한 엔진·경로, 4절을 몇 번 실행했는지 확인한다. 같은 <code>put</code>을 추가로 실행하면 버전이 더 늘어날 수 있다.</p>
+<p><strong>4단계: 이전 버전과 변경 내역을 찾아본다</strong></p>
+<p><strong>Version 2</strong> 드롭다운을 열면 <strong>Version 1</strong>을 선택할 수 있다. 이전 버전을 선택해 보는 것은 과거 값을 조회하는 동작이다. 그 선택만으로 최신값을 덮어쓰지는 않는다. 메뉴의 <strong>View version history</strong>는 버전 이력을, <strong>View diff</strong>는 버전 사이의 차이를 살펴보는 기능이다. 실습에서는 password를 v1에서 v2로 바꾸고 username은 <code>app</code>으로 유지했다는 점과 연결해 읽는다.</p>
+<p><a class="figure-open" href="../assets/screenshots/01-versions.png" target="_blank" rel="noopener"><img alt="Version 2 드롭다운에서 Version 1, View version history, View diff 항목을 볼 수 있는 화면." src="../assets/screenshots/01-versions.png" /><span class="screen-caption" aria-hidden="true">Version 2 드롭다운에서 Version 1, View version history, View diff 항목을 볼 수 있는 화면.</span><span>원본 크기로 보기 ↗</span></a></p>
+<details>
+<summary>이전 값·이력·차이 화면 펼치기</summary>
+<p><strong>Version 1</strong>에서 첫 값을 읽고 <strong>View version history</strong>에서 두 번의 저장 시점을 찾는다. <strong>View diff</strong>를 열어 두 버전 사이에서 어느 필드가 바뀌었는지 확인한다.</p>
+<p><a class="figure-open" href="../assets/screenshots/01-version-one.png" target="_blank" rel="noopener"><img alt="버전 메뉴에서 고른 과거 버전 1" src="../assets/screenshots/01-version-one.png" /><span class="screen-caption" aria-hidden="true">버전 메뉴에서 고른 과거 버전 1</span><span>원본 크기로 보기 ↗</span></a></p>
+<p><a class="figure-open" href="../assets/screenshots/01-version-history.png" target="_blank" rel="noopener"><img alt="app/db의 버전 이력" src="../assets/screenshots/01-version-history.png" /><span class="screen-caption" aria-hidden="true">app/db의 버전 이력</span><span>원본 크기로 보기 ↗</span></a></p>
+<p><a class="figure-open" href="../assets/screenshots/01-version-diff.png" target="_blank" rel="noopener"><img alt="두 버전의 password를 비교하는 View diff 화면" src="../assets/screenshots/01-version-diff.png" /><span class="screen-caption" aria-hidden="true">두 버전의 password를 비교하는 View diff 화면</span><span>원본 크기로 보기 ↗</span></a></p>
+</details>
+<p>여기서는 조회만 하고 다음 절로 넘어간다. 이어지는 삭제 실습은 최신 버전이 2인 상태를 전제로 한다. UI에서 값을 새로 저장했다면 그 전제가 달라진다.</p>
+<p>이제 호스트 PowerShell로 돌아간다. 다음 절의 삭제와 복구는 방금 비교한 두 버전을 대상으로 한다.</p>
+<h2 id="7-지우기-되살리기-영구-삭제">7. 지우기, 되살리기, 영구 삭제</h2>
+<p>현재 <code>secret/app/db</code>에는 1번·2번 버전이 있다. KV v2의 <code>delete</code>는 버전에 삭제 표시를 남겨 나중에 되살릴 수 있고, <code>destroy</code>는 해당 버전의 데이터를 영구 삭제한다.</p>
+<p>웹에서는 <strong>Secret</strong> 탭에서 버전 2를 고르고 <strong>Delete</strong>를 누르면 세 선택지가 보인다. <strong>Delete this version</strong>은 선택한 버전에 삭제 표시를 남긴다. <strong>Destroy this version</strong>은 선택한 버전의 데이터를 영구 삭제한다. <strong>Destroy all versions</strong>는 모든 버전과 메타데이터까지 없애므로 이 실습에서는 선택하지 않는다. 처음에는 <strong>Cancel</strong>로 닫고 아래 셸 명령을 한 줄씩 실행해 보자. 웹에서 이미 <strong>Delete this version</strong>으로 2번을 삭제했다면 아래 첫 <code>delete</code>는 건너뛰고 <code>get</code>으로 결과를 확인한다.</p>
+<details>
+<summary>웹에서 버전 2 복구와 버전 1 영구 삭제 따라 하기</summary>
+<p>웹에서 삭제부터 복구까지 해 보려면 먼저 버전 2를 선택한다. <strong>Delete this version</strong>으로 삭제하면 <strong>Undelete</strong>가 나타난다. 버전 2를 되살려 읽은 뒤, 버전 메뉴에서 <strong>Version 1</strong>을 골라 <strong>Destroy this version</strong>을 진행한다. 웹에서 끝낸 단계는 아래 셸 예제에서 조회로만 확인한다.</p>
+<p><a class="figure-open" href="../assets/screenshots/01-delete-options.png" target="_blank" rel="noopener"><img alt="버전 2 삭제 대화상자의 삭제·영구 삭제 선택지" src="../assets/screenshots/01-delete-options.png" /><span class="screen-caption" aria-hidden="true">버전 2 삭제 대화상자의 삭제·영구 삭제 선택지</span><span>원본 크기로 보기 ↗</span></a></p>
+<p><a class="figure-open" href="../assets/screenshots/01-deleted-version.png" target="_blank" rel="noopener"><img alt="삭제 표시된 버전 2에 나타난 Undelete 버튼" src="../assets/screenshots/01-deleted-version.png" /><span class="screen-caption" aria-hidden="true">삭제 표시된 버전 2에 나타난 Undelete 버튼</span><span>원본 크기로 보기 ↗</span></a></p>
+<p><a class="figure-open" href="../assets/screenshots/01-destroy-one.png" target="_blank" rel="noopener"><img alt="버전 1만 골라 Destroy this version을 선택한 화면" src="../assets/screenshots/01-destroy-one.png" /><span class="screen-caption" aria-hidden="true">버전 1만 골라 Destroy this version을 선택한 화면</span><span>원본 크기로 보기 ↗</span></a></p>
+</details>
+<p>호스트 PowerShell에서 다시 <code>bao</code> 컨테이너 셸로 들어간다.</p>
+<div class="code-block"><div class="code-head"><span>PowerShell · 호스트에서 실행</span><button class="copy" type="button" aria-label="코드 복사">복사</button></div><pre><code class="language-powershell"><span class="n">docker</span> <span class="n">compose</span> <span class="n">exec</span> <span class="n">bao</span> <span class="n">sh</span>
+</code></pre></div>
+<p>최신 버전을 삭제한 뒤 조회한다.</p>
+<div class="code-block"><div class="code-head"><span>sh · 컨테이너 안에서 실행</span><button class="copy" type="button" aria-label="코드 복사">복사</button></div><pre><code class="language-sh">bao<span class="w"> </span>kv<span class="w"> </span>delete<span class="w"> </span>secret/app/db
+bao<span class="w"> </span>kv<span class="w"> </span>get<span class="w"> </span>secret/app/db
+</code></pre></div>
+<p>버전을 지정하지 않은 <code>delete</code>는 최신 버전인 2번에 삭제 표시를 남긴다. 뒤의 <code>get</code>은 비밀 필드 없이 메타데이터를 보여 주고 <code>deletion_time</code>에 시각이 찍힌다. 이를 토큰 권한 오류와 혼동하지 않는다. 이번에는 의도한 삭제 상태다.</p>
+<div class="code-block"><div class="code-head"><span>sh · 컨테이너 안에서 실행</span><button class="copy" type="button" aria-label="코드 복사">복사</button></div><pre><code class="language-sh">bao<span class="w"> </span>kv<span class="w"> </span>undelete<span class="w"> </span>-versions<span class="o">=</span><span class="m">2</span><span class="w"> </span>secret/app/db
+bao<span class="w"> </span>kv<span class="w"> </span>get<span class="w"> </span>-field<span class="o">=</span>password<span class="w"> </span>secret/app/db
+</code></pre></div>
+<p><code>undelete</code>는 지정 버전의 삭제 표시를 취소한다. <code>-versions=2</code>에서 복수형 옵션 이름을 주의한다. 복원한 뒤에는 다시 <code>not-a-real-secret-v2</code>를 읽는다.</p>
+<p>이제 최신 버전 2는 그대로 두고 과거 버전 1만 영구 삭제한다.</p>
+<div class="code-block"><div class="code-head"><span>sh · 컨테이너 안에서 실행</span><button class="copy" type="button" aria-label="코드 복사">복사</button></div><pre><code class="language-sh">bao<span class="w"> </span>kv<span class="w"> </span>destroy<span class="w"> </span>-versions<span class="o">=</span><span class="m">1</span><span class="w"> </span>secret/app/db
+</code></pre></div>
+<p><code>rollback</code>은 과거 버전의 내용을 새 최신 버전으로 복사하는 명령이다. 이미 영구 삭제한 1번 버전을 대상으로 하면 복사할 데이터가 없으므로 다음 명령은 의도적으로 실패한다.</p>
+<div class="code-block"><div class="code-head"><span>sh · 컨테이너 안에서 실행</span><button class="copy" type="button" aria-label="코드 복사">복사</button></div><pre><code class="language-sh">bao<span class="w"> </span>kv<span class="w"> </span>rollback<span class="w"> </span>-version<span class="o">=</span><span class="m">1</span><span class="w"> </span>secret/app/db
+</code></pre></div>
+<div class="code-block"><div class="code-head"><span>출력 / 형식 예시</span></div><pre><code class="language-text">Cannot roll back to a version that has been destroyed
+</code></pre></div>
+<p>여기까지 오면 1번 버전은 복구할 수 없고 2번 버전은 조회 가능한 상태다. 조회·rollback에는 단수형 <code>-version</code>, 삭제 취소·영구 삭제에는 복수형 <code>-versions</code>를 썼다는 차이도 함께 기억한다.</p>
+<p>참고로 <code>bao kv metadata delete secret/app/db</code>는 이 경로의 모든 버전과 메타데이터를 한꺼번에 지운다. 다음 절에서 재시작에 따른 소실을 관찰할 것이므로 지금은 이 참고 명령을 실행하지 않는다.</p>
+<h2 id="8-재시작하면-데이터가-사라진다">8. 재시작하면 데이터가 사라진다</h2>
+<p>컨테이너 셸을 나온다.</p>
+<div class="code-block"><div class="code-head"><span>sh · 컨테이너 안에서 실행</span><button class="copy" type="button" aria-label="코드 복사">복사</button></div><pre><code class="language-sh"><span class="nb">exit</span>
+</code></pre></div>
+<p>호스트 PowerShell에서 같은 컨테이너의 서버 프로세스를 다시 시작한다.</p>
+<div class="code-block"><div class="code-head"><span>PowerShell · 호스트에서 실행</span><button class="copy" type="button" aria-label="코드 복사">복사</button></div><pre><code class="language-powershell"><span class="n">docker</span> <span class="n">compose</span> <span class="n">restart</span> <span class="n">bao</span>
+</code></pre></div>
+<p><code>restart</code>는 컨테이너를 삭제하고 새로 만드는 명령이 아니다. 서버 로그에 2절의 준비 메시지가 다시 보이는지 확인한 뒤 조회한다. 시작 직후의 연결 오류는 데이터가 없다는 결과와 다르므로 준비를 기다린다.</p>
+<div class="code-block"><div class="code-head"><span>PowerShell · 호스트에서 실행</span><button class="copy" type="button" aria-label="코드 복사">복사</button></div><pre><code class="language-powershell"><span class="n">docker</span> <span class="n">compose</span> <span class="n">logs</span> <span class="n">bao</span>
+<span class="n">docker</span> <span class="n">compose</span> <span class="n">exec</span> <span class="n">bao</span> <span class="n">bao</span> <span class="n">kv</span> <span class="n">get</span> <span class="n">secret</span><span class="p">/</span><span class="n">app</span><span class="p">/</span><span class="n">db</span>
+</code></pre></div>
+<p>첫 <code>bao</code>는 Compose 서비스 이름, 두 번째 <code>bao</code>는 컨테이너에서 실행하는 CLI 이름이다. 셸을 따로 열지 않고 조회 한 번만 실행한 것이다.</p>
+<div class="code-block"><div class="code-head"><span>출력 / 형식 예시</span></div><pre><code class="language-text">No value found at secret/data/app/db
+</code></pre></div>
+<p>이 결과는 토큰 거부가 아니라 해당 경로의 값이 없다는 뜻이다. dev 서버는 재시작할 때마다 빈 메모리 저장소로 시작하므로 방금 저장했던 버전도 남지 않는다.</p>
+<p>그런데 왜 다시 로그인하지 않았는가? 같은 컨테이너를 재시작했으므로 3절의 <code>/home/openbao/.vault-token</code> 파일은 남아 있다. 서버도 Compose 설정에 따라 같은 문자열 <code>root</code>를 토큰으로 다시 만들었다. CLI가 파일에서 가져온 문자열을 새 서버가 받아들이는 것이다. 컨테이너를 제거하고 재생성하면 이 로그인 파일의 유지 조건도 달라진다.</p>
+<p>운영에 dev 서버를 사용하지 않는 이유도 여기에 있다. 데이터가 프로세스 종료와 함께 사라지고, 수동 초기화·봉인 해제 등 키 관리 절차를 dev 모드가 자동 처리한다. 이 예제는 root 토큰까지 쉽게 알 수 있는 문자열로 고정했다. 실제 비밀번호를 넣지 않고 학습과 개발 시험에만 사용한다.</p>
+<h2 id="9-정리">9. 정리</h2>
+<p>호스트 PowerShell의 <code>01-dev-server</code> 폴더에서 실행한다.</p>
+<div class="code-block"><div class="code-head"><span>PowerShell · 호스트에서 실행</span><button class="copy" type="button" aria-label="코드 복사">복사</button></div><pre><code class="language-powershell"><span class="n">docker</span> <span class="n">compose</span> <span class="n">down</span> <span class="n">-v</span>
+<span class="nb">cd </span><span class="p">..</span>
+</code></pre></div>
+<p><code>down</code>은 이 Compose 프로젝트의 컨테이너와 네트워크를 정리한다. <code>-v</code>는 연결된 익명 볼륨과 이 Compose에서 선언한 이름 있는 볼륨도 제거하는 옵션이다. 이미지와 호스트의 README·설정 파일은 이 명령으로 지워지지 않는다. <code>cd ..</code>로 저장소 루트로 돌아가면 다음 장을 시작할 수 있다. 자원 확인 방법은 <a href="00-setup.html#5-정리-방법">00장의 정리 방법</a>을 참고한다.</p>
+<h2 id="10-확인-질문">10. 확인 질문</h2>
+<p>각 질문의 답을 먼저 생각한 뒤 해설을 펼쳐 확인한다.</p>
+<ol>
+<li><code>bao kv get secret/app/db</code>가 실제로 호출하는 API 경로는 무엇인가?</li>
+</ol>
+<details>
+<summary>해설</summary>
+<p>값 조회 경로는 <code>/v1/secret/data/app/db</code>다. <code>secret/</code>은 엔진 마운트 경로이며 <code>data/</code>는 KV v2의 값 조회 API에 붙는다. <code>/v1/</code>은 HTTP API 접두사여서 KV v2의 버전 번호와 구별한다. 버전 메타데이터를 직접 다루는 API는 <code>secret/metadata/app/db</code>를 사용한다.</p>
+</details>
+<ol start="2">
+<li><code>delete</code>한 버전과 <code>destroy</code>한 버전은 무엇이 다른가?</li>
+</ol>
+<details>
+<summary>해설</summary>
+<p><code>delete</code>는 삭제 표시를 남기므로 <code>undelete -versions=...</code>로 되살릴 수 있다. <code>destroy</code>는 그 버전의 데이터를 영구 삭제하므로 undelete하거나 rollback의 원본으로 사용할 수 없다. 이번 실습에서는 최신 2번을 삭제·복원하고 과거 1번을 영구 삭제했다.</p>
+</details>
+<ol start="3">
+<li>dev 서버를 운영에 쓰면 안 되는 이유를 두 가지 들어 보자.</li>
+</ol>
+<details>
+<summary>해설</summary>
+<p>데이터가 메모리에만 있어 재시작하면 사라지고, 초기화와 봉인 해제를 자동 처리해 운영의 키 관리 절차를 대신한다. 이 장의 구성은 root 토큰도 <code>root</code>로 고정하고 HTTP를 사용한다. 바로 실험하기 위한 편의 설정을 운영의 데이터 보존·권한·통신 보호 조건으로 받아들이면 안 된다.</p>
+</details></article><nav class="pager" aria-label="장 이동"><a class="prev" href="00-setup.html"><small>이전</small>00. 실습 준비</a><a class="next" href="02-server-and-unseal.html"><small>다음</small>02. 서버 모드에서 초기화와 봉인 해제</a></nav><footer>명령은 표시된 실행 위치에서 한 단계씩 진행한다. 출력의 시각·해시·IP는 환경에 따라 달라질 수 있다.</footer></main>
+<aside class="chapter-toc" aria-label="이 장의 목차"><p>이 장에서</p><div class="toc">
+<ul>
+<li><a href="#1-알아-둘-개념">1. 알아 둘 개념</a></li>
+<li><a href="#2-서버-띄우기">2. 서버 띄우기</a></li>
+<li><a href="#3-상태-확인과-로그인">3. 상태 확인과 로그인</a></li>
+<li><a href="#4-값을-쓰고-버전-보기">4. 값을 쓰고 버전 보기</a></li>
+<li><a href="#5-cli-요청을-http-api로-보기">5. CLI 요청을 HTTP API로 보기</a></li>
+<li><a href="#6-웹-ui-둘러보기선택">6. 웹 UI 둘러보기(선택)</a></li>
+<li><a href="#7-지우기-되살리기-영구-삭제">7. 지우기, 되살리기, 영구 삭제</a></li>
+<li><a href="#8-재시작하면-데이터가-사라진다">8. 재시작하면 데이터가 사라진다</a></li>
+<li><a href="#9-정리">9. 정리</a></li>
+<li><a href="#10-확인-질문">10. 확인 질문</a></li>
+</ul>
+</div>
+</aside></div>
+<dialog id="search-dialog" aria-labelledby="search-title"><div class="search-heading"><h2 id="search-title">책 전체에서 찾기</h2><button id="search-close" type="button" aria-label="검색 닫기">닫기</button></div><label for="search-input">명령, 용어, 오류 메시지</label><input id="search-input" type="search" autocomplete="off" placeholder="예: secret-id, 봉인, permission denied"><p id="search-status" role="status">두 글자 이상 입력한다.</p><ol id="search-results"></ol></dialog>
+</body></html>

@@ -1,0 +1,146 @@
+<!doctype html>
+<html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="color-scheme" content="light"><title>06. TLS 리스너 | OpenBao 스터디</title>
+<link rel="stylesheet" href="../assets/book.css"><script src="search-index.js" defer></script><script src="../assets/book.js" defer></script></head>
+<body><a class="skip" href="#content">본문으로 건너뛰기</a>
+<header class="topbar"><button id="menu-toggle" type="button" aria-expanded="false" aria-controls="book-nav">목차</button><a class="brand" href="index.html">OpenBao <span>스터디</span></a><span class="edition">2.7.2 실습 노트</span><button id="search-open" type="button">검색 <kbd>/</kbd></button></header>
+<div class="book-layout"><nav id="book-nav" aria-label="책 전체 목차"><p class="book-caption">키 관리 서비스를 앱에 연결하기</p><a href="index.html">OpenBao 스터디</a><p class="nav-group">처음 시작하기</p><a href="00-setup.html">00. 실습 준비</a><a href="01-dev-server.html">01. dev 서버로 KV v2 익히기</a><a href="02-server-and-unseal.html">02. 서버 모드에서 초기화와 봉인 해제</a><p class="nav-group">앱에 전달하기</p><a href="03-policies-and-tokens.html">03. 정책과 토큰</a><a href="04-approle.html">04. AppRole로 서비스 인증하기</a><a href="05-agent.html">05. Agent로 비밀값을 파일로 전달하기</a><p class="nav-group">연결과 운영</p><a href="06-tls-listener.html" aria-current="page">06. TLS 리스너</a><a href="07-unix-socket.html">07. Unix 소켓으로 API 노출 줄이기</a><a href="08-static-seal.html">08. static seal로 자동 해제하기</a><a href="09-operations.html">09. 운영 기초</a><a href="10-single-server.html">10. 단일 서버 종합 실습</a><p class="nav-group">찾아보기</p><a href="appendix-glossary.html">용어 정리</a><a href="appendix-openbao-2.7.2-notes.html">OpenBao 2.7.2에서 확인한 동작</a><a href="appendix-troubleshooting.html">문제 해결</a><p class="nav-group">문서 관리</p><a href="docs-authoring.html">문서와 HTML 책 관리</a><a href="docs-verification.html">문서 개정과 검증 기록</a><a class="source-link" href="../README.md">Markdown 원문</a></nav>
+<main id="content"><div class="reading-meta">개인 학습 프로젝트 · OpenBao 2.7.2 <a href="../06-tls-listener/README.md">이 장의 원문</a></div><article><h1 id="06-tls-리스너">06. TLS 리스너</h1>
+<p>02장은 실습 편의를 위해 TLS를 끄고 HTTP로 API를 열었다. 네트워크로 API를 열 때는 TLS가 필요하다. 이 장에서는 실습용 CA와 서버 인증서를 만들어 TLS 리스너를 설정하고, 클라이언트가 서버 인증서를 어떻게 검증하는지 성공과 실패 사례로 확인한다.</p>
+<p>목표는 HTTPS 주소로 접속하는 데서 그치지 않고, <strong>CA를 모르는 오류와 접속 이름이 맞지 않는 오류를 구별하는 것</strong>이다. 저장소 초기화·봉인 해제는 02장과 같지만 이 장의 서버·볼륨은 별도로 만든다. 앞 장의 서버나 해제 키를 이어 쓰지 않는다.</p>
+<p>저장소 루트의 PowerShell에서 시작한다. <code>powershell</code> 명령은 호스트에서, <code>sh</code> 명령은 4절에서 들어갈 <code>client</code> 셸에서 실행한다. 호스트에 공개한 포트가 없으므로 인증서의 SAN에 <code>localhost</code>가 있어도 호스트 브라우저에서 이 서버의 UI를 열 수 없다.</p>
+<h3 id="ui의-봉인-상태와-셸의-tls-결과-비교하기">UI의 봉인 상태와 셸의 TLS 결과 비교하기</h3>
+<ul>
+<li><strong>02장 UI</strong> — <a href="02-server-and-unseal.html">02장</a> 서버를 <a href="../compose.web-server.yaml">웹 실습 설정</a>으로 처음 띄웠다면, 초기화 직후 UI에서 봉인 해제 화면을 확인한다. 02장의 키로 해제하고 02장 6절까지 마치면, 그 서버의 UI에서 <code>secret/ → app/ → db</code>를 열어 <code>password</code> 필드를 찾는다.</li>
+<li><strong>06장 셸</strong> — 4절의 <code>client</code>에서 CA를 지정하지 않은 <code>bao status</code>의 <code>unknown authority</code>, <code>BAO_CACERT=/tls/ca.pem</code>을 지정한 뒤의 <code>Sealed true</code>, 같은 CA로 컨테이너 IP에 접속했을 때의 SAN 오류를 차례로 비교한다. 봉인 상태가 보이는 두 번째 요청은 이미 TLS 검증을 통과했다. 5절의 KV 조회는 06장 서버에 저장한 값을 읽는다. 실습 CA는 이 셸에서만 지정하므로 호스트나 브라우저에 설치할 필요가 없다.</li>
+</ul>
+<details>
+<summary>02장과 비교할 봉인 화면</summary>
+<p>02장의 <strong>Unseal Progress</strong>는 서버가 받은 조각 수다. 아래에서 06장 셸이 확인할 항목은 HTTPS 연결에 사용한 CA와 서버 이름이다.</p>
+<p><a class="figure-open" href="../assets/screenshots/02-unseal-progress.png" target="_blank" rel="noopener"><img alt="비교용 02장 Shamir 서버의 봉인 해제 진행률" src="../assets/screenshots/02-unseal-progress.png" /><span class="screen-caption" aria-hidden="true">비교용 02장 Shamir 서버의 봉인 해제 진행률</span><span>원본 크기로 보기 ↗</span></a></p>
+</details>
+<h2 id="1-알아-둘-개념">1. 알아 둘 개념</h2>
+<p>TLS는 통신을 암호화하고 접속 상대의 인증서를 검증하는 데 쓴다. CA는 인증서에 서명하는 발급자이며, 클라이언트는 신뢰할 CA의 인증서를 기준으로 서버 인증서를 검사한다. 서버 인증서는 서버 이름과 공개키 등을 담아 클라이언트에게 제시하는 자료다. 서버 개인키는 인증서와 짝인 비밀값으로 서버 쪽에서 보호해야 한다.</p>
+<p>이 장에서는 인증서 검증 중 두 가지를 다룬다. 첫째, 서버 인증서가 신뢰하는 CA로 서명되었는가. 둘째, 접속한 이름이 인증서의 SAN(Subject Alternative Name)에 들어 있는가. SAN은 허용하는 DNS 이름과 IP 주소의 목록이다. 어느 한쪽이 맞지 않아도 접속을 거부한다. 실제 인증서 검증에는 유효기간 같은 다른 조건도 있다.</p>
+<p>예를 들어 <code>https://bao:8200</code>으로 접속한다면 CA를 신뢰하는 것과 SAN에 DNS 이름 <code>bao</code>가 있는 것을 모두 만족해야 한다. 같은 서버의 IP로 접속하더라도 SAN에 그 IP가 없으면 이름 검증은 실패한다.</p>
+<p><code>bao</code> CLI와 Agent는 신뢰할 CA를 따로 지정할 수 있다. CLI는 <code>BAO_CACERT</code> 환경변수나 <code>-ca-cert</code> 옵션, Agent는 <code>vault</code> 블록의 <code>ca_cert</code>를 쓴다. <code>-tls-skip-verify</code>로 검증을 끌 수도 있지만 중간자 공격을 막지 못하므로 쓰지 않는다.</p>
+<p>OpenBao Agent에서도 설정 블록 이름은 <code>vault</code>다. 별도 Vault 서버를 설치하라는 뜻이 아니다. 이번 장은 CLI로 검사하며 Agent의 TLS 접속은 설정 위치만 알아 둔다.</p>
+<p><a class="figure-open concept-figure" href="../assets/diagrams/ch06-tls-checks.png" target="_blank" rel="noopener"><img alt="클라이언트가 발급 CA를 신뢰하는지와 접속 이름이 SAN에 있는지를 각각 검사하며 두 실패를 구별하는 비교도" src="../assets/diagrams/ch06-tls-checks.png" /><span>개념도 · 좁은 화면에서는 좌우로 넘겨 보기 · 원본 크기로 열기 ↗</span></a></p>
+<p>이 장의 두 실패는 CA를 신뢰하지 못하는 경우와 접속한 IP가 SAN에 없는 경우다. 두 조건을 모두 만족하면 TLS 연결이 성립하지만, 봉인 해제까지 끝났다는 뜻은 아니다. 인증서 설정과 실습 순서를 설명하는 개념도다. <a href="../assets/diagrams/ch06-tls-checks.html">그림을 크게 읽는 HTML</a></p>
+<h2 id="2-인증서-만들기">2. 인증서 만들기</h2>
+<p><a href="../06-tls-listener/compose.yaml">compose.yaml</a>의 <code>certgen</code>은 인증서 생성 도구 서비스, <code>bao</code>는 서버, <code>client</code>는 CLI 접속용 컨테이너다. 먼저 서버가 시작할 때 읽을 인증서와 개인키를 만든다.</p>
+<div class="code-block"><div class="code-head"><span>PowerShell · 호스트에서 실행</span><button class="copy" type="button" aria-label="코드 복사">복사</button></div><pre><code class="language-powershell"><span class="nb">cd </span><span class="n">06-tls-listener</span>
+<span class="n">docker</span> <span class="n">compose</span> <span class="n">run</span> <span class="p">-</span><span class="n">-rm</span> <span class="n">certgen</span>
+</code></pre></div>
+<p><code>run certgen</code>은 그 서비스 설정으로 새 일회성 컨테이너를 실행한다. <code>--rm</code>은 끝난 컨테이너를 지우지만 인증서를 기록한 이름 있는 <code>tls</code> 볼륨은 남긴다. <code>profiles: ["tools"]</code>로 평소 <code>up</code>에서는 제외한 서비스도 이름을 직접 지정한 <code>run</code>으로 실행할 수 있다.</p>
+<p><a href="../06-tls-listener/gen-tls.sh">gen-tls.sh</a>가 실습용 CA를 만들고 서버 인증서에 서명한 뒤 CA 개인키를 지운다. Alpine 컨테이너가 <code>apk add --no-cache openssl</code>로 OpenSSL을 설치하므로 인터넷이 필요하다. <code>--no-cache</code>는 패키지 인덱스 캐시를 계속 남기지 않게 한다. 스크립트가 패키지 설치나 인증서 생성 오류로 끝났다면 서버 기동으로 넘어가지 말고 그 오류부터 확인한다.</p>
+<p>이 생성 단계는 빈 실습 볼륨에서 처음 한 번 진행한다. 같은 볼륨에서 다시 실행하면 기존 인증서·키를 새 것으로 만들므로, 이미 동작 중인 서버의 인증서를 갱신하는 절차로 사용하지 않는다. 마지막 출력의 예는 아래와 같다.</p>
+<div class="code-block"><div class="code-head"><span>출력 / 형식 예시</span></div><pre><code class="language-text">-r--r--r--    1 100      1000           595 ... ca.pem
+-r--------    1 100      1000           241 ... server.key
+-r--r--r--    1 100      1000           627 ... server.pem
+subject=CN=bao
+issuer=CN=openbao-study-ca
+X509v3 Subject Alternative Name:
+    DNS:bao, DNS:localhost, IP Address:127.0.0.1
+</code></pre></div>
+<p><code>ca.pem</code>은 클라이언트가 신뢰할 CA 인증서, <code>server.pem</code>은 서버가 제시할 인증서, <code>server.key</code>는 서버 개인키다. <code>subject=CN=bao</code>는 인증서 주체, <code>issuer=CN=openbao-study-ca</code>는 서명한 발급자를 보여 준다. SAN 줄에는 <code>bao</code>, <code>localhost</code>, <code>127.0.0.1</code>이 들어 있는지 확인한다. 마지막 IP와 달리 나중에 Docker가 정하는 컨테이너 IP는 이 목록에 없다.</p>
+<p>파일 권한 줄의 <code>100 1000</code>은 사용자 UID와 그룹 GID다. 스크립트는 <code>chown 100:1000</code>으로 소유권을 맞추고, <code>chmod 0400 server.key</code>로 UID 100만 개인키를 읽게 했다. <code>chmod 0444</code>인 인증서 둘은 다른 사용자도 읽을 수 있다. 인증서는 공유할 자료지만 개인키는 보호할 자료라는 차이다.</p>
+<p>클라이언트 검증에 필요한 자료는 <code>ca.pem</code>이다. 다만 <strong>현재 Compose는 편의상 client에도 전체 <code>tls</code> 볼륨을 읽기 전용으로 연결한다.</strong> client도 기본 UID 100을 사용하므로 이 구성을 서버 개인키가 클라이언트에서 분리된 사례로 보아서는 안 된다. <code>:ro</code>는 쓰기를 막으며 읽기를 막지는 않는다. 실제 배포에서는 클라이언트에 CA 인증서만 전달하는 경계를 따로 구성해야 한다.</p>
+<details>
+<summary>인증서 생성 스크립트 읽어 보기</summary>
+<p><code>openssl req -x509</code>는 이 실습의 자체 서명 CA 인증서를 만든다. <code>-newkey ec</code>는 새 타원곡선 키를 만들고 <code>-pkeyopt ec_paramgen_curve:P-256</code>은 곡선을 P-256으로 정한다. <code>-nodes</code>는 개인키 파일에 암호를 걸지 않아 서버 시작 때 암호 입력을 받지 않게 한다. 대신 파일 권한으로 보호한다. <code>-days 30</code>은 인증서 유효기간, <code>-subj</code>는 주체 이름, <code>-keyout</code>과 <code>-out</code>은 개인키와 결과 파일 경로다.</p>
+<p>서버용 <code>req</code> 명령은 <code>server.csr</code>이라는 서명 요청을 만든다. <code>printf</code>는 SAN과 <code>extendedKeyUsage=serverAuth</code>를 <code>server.ext</code>에 쓴다. <code>serverAuth</code>는 TLS 서버 인증 용도다. 이어지는 <code>openssl x509 -req</code>는 그 요청을 받아 <code>-CA</code>와 <code>-CAkey</code>로 지정한 CA 인증서·개인키로 서명한다. <code>-in</code>은 입력 파일, <code>-extfile</code>은 확장 설정, <code>-CAcreateserial</code>은 발급 일련번호 파일을 만드는 옵션이다.</p>
+<p>서명 뒤 <code>rm -f</code>로 CA 개인키와 CSR·확장 설정·일련번호 중간 파일을 지운다. 마지막 <code>openssl x509 -noout -subject -issuer -ext subjectAltName</code>은 인증서 본문 전체 대신 주체·발급자·SAN만 보여 준다. <code>&gt;</code>는 파일로 출력하고, <code>&gt;/dev/null</code>은 표준 출력을, <code>2&gt;/dev/null</code>은 표준 오류를 버린다. 원인을 조사할 때 오류 출력이 숨겨지는 점에 주의한다. <code>set -e</code>는 실패 후 계속 진행하지 않게 하고 <code>set -u</code>는 미정의 변수 사용을 막는다.</p>
+</details>
+<h2 id="3-tls로-서버-띄우기">3. TLS로 서버 띄우기</h2>
+<p>이제 인증서가 있는 <code>tls</code> 볼륨을 서버가 읽게 한다. <a href="../06-tls-listener/server.hcl">server.hcl</a>의 <code>tls_cert_file</code>은 <code>/tls/server.pem</code>, <code>tls_key_file</code>은 <code>/tls/server.key</code>다. 리스너 <code>address = "0.0.0.0:8200"</code>은 컨테이너의 모든 IPv4 인터페이스에서 API 요청을 받는 설정이며 호스트 포트 공개와는 별개다.</p>
+<div class="code-block"><div class="code-head"><span>PowerShell · 호스트에서 실행</span><button class="copy" type="button" aria-label="코드 복사">복사</button></div><pre><code class="language-powershell"><span class="n">docker</span> <span class="n">compose</span> <span class="n">up</span> <span class="n">-d</span>
+<span class="n">docker</span> <span class="n">compose</span> <span class="n">logs</span> <span class="n">bao</span> <span class="p">|</span> <span class="nb">Select-String</span> <span class="s2">"Listener 1"</span>
+</code></pre></div>
+<p><code>logs bao</code>는 서버 로그를 읽고 PowerShell의 <code>Select-String</code>은 <code>Listener 1</code>이 있는 줄을 고른다. 그 줄 끝의 <code>tls: "enabled"</code>를 확인한다. 아직 로그가 없다면 잠시 뒤 다시 조회한다. 서버가 종료됐거나 키 읽기 오류가 있으면 <code>docker compose ps -a</code>, <code>docker compose logs bao</code>로 원인을 확인하고 해결한 뒤 진행한다.</p>
+<p>주소 설정도 구별한다. client의 <code>BAO_ADDR=https://bao:8200</code>은 CLI가 찾아갈 대상이다. 서버의 최상위 <code>api_addr</code>는 서버가 알릴 API 주소이며, <code>cluster_addr=https://bao:8201</code>은 Raft의 노드 간 통신 주소다. <code>storage "raft"</code>의 <code>path</code>에는 저장 파일을 둘 위치를, <code>node_id</code>에는 노드 식별자를 지정했다.</p>
+<h2 id="4-클라이언트에서-검증-실패와-성공-보기">4. 클라이언트에서 검증 실패와 성공 보기</h2>
+<p>호스트 PowerShell에서 실행 중인 client 컨테이너 안에 셸을 연다. 서비스 이름 <code>client</code>는 접속 도구가 들어 있는 컨테이너이며, CLI 프로그램 이름은 <code>bao</code>다.</p>
+<div class="code-block"><div class="code-head"><span>PowerShell · 호스트에서 실행</span><button class="copy" type="button" aria-label="코드 복사">복사</button></div><pre><code class="language-powershell"><span class="n">docker</span> <span class="n">compose</span> <span class="n">exec</span> <span class="n">client</span> <span class="n">sh</span>
+</code></pre></div>
+<p>이후 <code>sh</code> 명령은 모두 이 client 셸에서 실행한다. 첫 요청은 CA를 지정하지 않고 보내는 의도된 실패다.</p>
+<div class="code-block"><div class="code-head"><span>sh · 컨테이너 안에서 실행</span><button class="copy" type="button" aria-label="코드 복사">복사</button></div><pre><code class="language-sh">bao<span class="w"> </span>status
+</code></pre></div>
+<div class="code-block"><div class="code-head"><span>출력 / 형식 예시</span></div><pre><code class="language-text">Error checking seal status: Get "https://bao:8200/v1/sys/seal-status": tls: failed to verify certificate: x509: certificate signed by unknown authority
+</code></pre></div>
+<p>오류 끝의 <code>certificate signed by unknown authority</code>를 읽는다. 서버에 닿았지만 클라이언트가 실습용 CA를 신뢰하지 않아 인증서 검증을 거부했다. 이제 <code>export</code>로 현재 셸에서 실행할 CLI에 CA 파일 위치를 전달한다.</p>
+<div class="code-block"><div class="code-head"><span>sh · 컨테이너 안에서 실행</span><button class="copy" type="button" aria-label="코드 복사">복사</button></div><pre><code class="language-sh"><span class="nb">export</span><span class="w"> </span><span class="nv">BAO_CACERT</span><span class="o">=</span>/tls/ca.pem
+bao<span class="w"> </span>status
+</code></pre></div>
+<p><code>Initialized false</code>, <code>Sealed true</code>가 보이면 TLS 연결은 성공한 것이다. 상태 API는 아직 초기화하지 않은 봉인 상태도 알려 준다. <strong>암호화 연결 성공과 저장소 봉인 해제는 별개다.</strong> 이때 <code>bao status</code>의 종료 코드는 봉인 상태를 뜻하는 2이며 TLS 접속 오류를 뜻하지 않는다.</p>
+<p>CA를 신뢰한 상태를 유지하고 같은 서버를 이름 대신 컨테이너 IP로 부른다. <code>getent hosts bao</code>가 이름을 IP로 조회하고, 파이프 <code>|</code>로 받은 결과에서 <code>cut -d' ' -f1</code>이 공백으로 구분한 첫 필드를 고른다. <code>$(...)</code>는 그 명령 출력을 변수 <code>IP</code>에 저장하는 셸 표기다.</p>
+<div class="code-block"><div class="code-head"><span>sh · 컨테이너 안에서 실행</span><button class="copy" type="button" aria-label="코드 복사">복사</button></div><pre><code class="language-sh"><span class="nv">IP</span><span class="o">=</span><span class="k">$(</span>getent<span class="w"> </span>hosts<span class="w"> </span>bao<span class="w"> </span><span class="p">|</span><span class="w"> </span>cut<span class="w"> </span>-d<span class="s1">' '</span><span class="w"> </span>-f1<span class="k">)</span>
+bao<span class="w"> </span>status<span class="w"> </span>-address<span class="o">=</span>https://<span class="nv">$IP</span>:8200
+</code></pre></div>
+<div class="code-block"><div class="code-head"><span>출력 / 형식 예시</span></div><pre><code class="language-text">x509: certificate is valid for 127.0.0.1, not 172.31.0.3
+</code></pre></div>
+<p>IP 값은 환경마다 다르다. CA는 맞지만 SAN에 그 컨테이너 IP가 없어서 거부된다. <code>-address</code>는 이 요청 한 번의 주소만 바꾸며 기존 <code>BAO_ADDR</code>은 바꾸지 않는다. 따라서 다음 절은 다시 <code>https://bao:8200</code>으로 접속한다. 클라이언트가 실제 접속에 쓸 이름·IP는 인증서 발급 때 SAN에 포함해야 한다.</p>
+<h2 id="5-tls-위에서-초기화와-조회">5. TLS 위에서 초기화와 조회</h2>
+<p>client 셸에서 <code>BAO_CACERT</code>를 지정한 상태로 계속한다. 앞에서 상태 API에 접속만 했으며 저장소 초기화는 아직 하지 않았다. 이 장은 TLS에 집중하려고 <code>-key-shares=1</code>로 조각을 하나 만들고 <code>-key-threshold=1</code>로 그 하나만으로 해제한다. 여러 보관자의 승인을 생략하는 실습 값이며 운영 권고값은 아니다.</p>
+<div class="code-block"><div class="code-head"><span>sh · 컨테이너 안에서 실행</span><button class="copy" type="button" aria-label="코드 복사">복사</button></div><pre><code class="language-sh">bao<span class="w"> </span>operator<span class="w"> </span>init<span class="w"> </span>-key-shares<span class="o">=</span><span class="m">1</span><span class="w"> </span>-key-threshold<span class="o">=</span><span class="m">1</span>
+</code></pre></div>
+<p>출력의 <code>Unseal Key 1</code>과 <code>Initial Root Token</code>을 이 장의 실습용 메모에 보관한다. 앞 장 키를 넣지 않는다. 다음 명령이 입력을 요청하면 <code>Unseal Key 1</code>을 붙여 넣는다.</p>
+<div class="code-block"><div class="code-head"><span>sh · 컨테이너 안에서 실행</span><button class="copy" type="button" aria-label="코드 복사">복사</button></div><pre><code class="language-sh">bao<span class="w"> </span>operator<span class="w"> </span>unseal
+</code></pre></div>
+<p><code>Sealed false</code>를 확인한다. Raft의 리더 선출 중이면 잠시 뒤 <code>bao status</code>로 <code>HA Mode active</code>도 확인한 다음 로그인한다. 로그인 입력에는 해제 키가 아닌 <code>Initial Root Token</code>을 넣는다.</p>
+<div class="code-block"><div class="code-head"><span>sh · 컨테이너 안에서 실행</span><button class="copy" type="button" aria-label="코드 복사">복사</button></div><pre><code class="language-sh">bao<span class="w"> </span>login
+</code></pre></div>
+<p>서버 모드에는 <code>secret/</code> 엔진이 미리 없으므로 <code>-path=secret</code>으로 KV v2를 그 경로에 등록한다. 가짜 값을 쓰고 필드 하나만 읽는다.</p>
+<div class="code-block"><div class="code-head"><span>sh · 컨테이너 안에서 실행</span><button class="copy" type="button" aria-label="코드 복사">복사</button></div><pre><code class="language-sh">bao<span class="w"> </span>secrets<span class="w"> </span><span class="nb">enable</span><span class="w"> </span>-path<span class="o">=</span>secret<span class="w"> </span>kv-v2
+bao<span class="w"> </span>kv<span class="w"> </span>put<span class="w"> </span>secret/app/db<span class="w"> </span><span class="nv">password</span><span class="o">=</span>not-a-real-secret-v1
+bao<span class="w"> </span>kv<span class="w"> </span>get<span class="w"> </span>-field<span class="o">=</span>password<span class="w"> </span>secret/app/db
+</code></pre></div>
+<p><code>-field=password</code>는 전체 표 대신 password 값만 출력한다. 마지막 결과가 <code>not-a-real-secret-v1</code>이면 신뢰한 HTTPS 연결로 초기화·해제·로그인·저장·조회를 마친 것이다. 403이면 로그인 토큰을, 봉인 오류면 해제 상태를, x509 오류면 CA·SAN·유효기간을 각각 확인한다. TLS 오류를 피하려고 검증을 끄지 않는다.</p>
+<h2 id="6-운영에서-더-생각할-점">6. 운영에서 더 생각할 점</h2>
+<p>실습 스크립트는 CA 개인키를 서명 직후 지웠다. 운영에서는 조직의 CA나 별도 PKI가 인증서를 발급하고 CA 개인키를 보호한다. PKI는 발급·신뢰·갱신·폐기를 관리하는 공개키 기반 체계다. 실습 인증서도 유효기간이 30일이므로 오래된 볼륨을 그대로 쓰면 만료 때문에 접속이 실패할 수 있다. 재발급과 서버 반영·클라이언트 신뢰 변경은 별도 갱신 절차로 정해야 한다.</p>
+<p>서버 개인키도 비밀값이다. 리스너는 이 서버가 봉인 해제되기 전에 키를 읽어야 하므로, 유일한 사본을 아직 열리지 않은 같은 OpenBao 저장소 안에만 두고 시작할 수는 없다. 서버 시작 전에 읽을 수 있는 공급 경로가 필요하다. TLS 키의 백업 사본을 저장하는 문제와 시작에 필요한 유일한 사본의 위치는 구별한다. 같은 호스트 안의 통신이라면 07장의 Unix 소켓으로 접속하는 방법도 살펴볼 수 있다.</p>
+<h2 id="7-정리">7. 정리</h2>
+<p><code>exit</code>로 컨테이너 셸을 나온 뒤 정리한다.</p>
+<div class="code-block"><div class="code-head"><span>PowerShell · 호스트에서 실행</span><button class="copy" type="button" aria-label="코드 복사">복사</button></div><pre><code class="language-powershell"><span class="n">docker</span> <span class="n">compose</span> <span class="n">down</span> <span class="n">-v</span>
+<span class="nb">cd </span><span class="p">..</span>
+</code></pre></div>
+<p><code>down -v</code>는 컨테이너·프로젝트 네트워크와 이름 있는 볼륨을 제거한다. <code>tls</code>의 인증서·키와 <code>bao-data</code>의 저장소도 지워지므로 이 장의 해제 키와 토큰은 다시 쓸 곳이 없다. 이미지는 다음 장을 위해 남긴다.</p>
+<h2 id="8-확인-질문">8. 확인 질문</h2>
+<p>직접 답을 생각한 뒤 해설을 펼쳐 확인한다.</p>
+<ol>
+<li>CA를 지정했는데도 접속이 실패했다면 무엇을 먼저 확인하는가?</li>
+</ol>
+<details>
+<summary>해설</summary>
+<p>오류 문구로 실패 층부터 구별한다. 이 장의 두 번째 실패는 SAN에 접속한 IP가 없어서 생긴다. 같은 서버라도 접속 이름이 SAN과 맞는지 확인한다. 인증서 유효기간·CA 파일 경로·서버 실행 상태도 확인 대상이다. 봉인 상태를 출력한 종료 코드 2는 TLS 실패와 다르다.</p>
+</details>
+<ol start="2">
+<li><code>-tls-skip-verify</code>를 쓰면 안 되는 이유는?</li>
+</ol>
+<details>
+<summary>해설</summary>
+<p>상대 서버 인증서 검증을 건너뛰면 올바른 서버와 연결했는지 확인하지 못해 중간자 공격을 막기 어렵다. 학습 중 오류가 나면 CA 신뢰·SAN·유효기간·접속 위치를 고쳐야 하며 검증을 끄는 것으로 해결하지 않는다.</p>
+</details>
+<ol start="3">
+<li>서버 TLS 개인키를 OpenBao에 저장해 두고 쓰기 어려운 이유는?</li>
+</ol>
+<details>
+<summary>해설</summary>
+<p>같은 서버의 아직 봉인된 저장소 안에 유일한 사본이 있다면 리스너를 시작할 키를 꺼낼 수 없다. 저장소를 열기 전에 리스너가 읽을 수 있는 키 공급 경로가 필요하다. 모든 OpenBao에 개인키 사본을 저장할 수 없다는 뜻은 아니며 최초 시작의 의존성에 관한 제약이다.</p>
+</details></article><nav class="pager" aria-label="장 이동"><a class="prev" href="05-agent.html"><small>이전</small>05. Agent로 비밀값을 파일로 전달하기</a><a class="next" href="07-unix-socket.html"><small>다음</small>07. Unix 소켓으로 API 노출 줄이기</a></nav><footer>명령은 표시된 실행 위치에서 한 단계씩 진행한다. 출력의 시각·해시·IP는 환경에 따라 달라질 수 있다.</footer></main>
+<aside class="chapter-toc" aria-label="이 장의 목차"><p>이 장에서</p><div class="toc">
+<ul>
+<li><a href="#ui의-봉인-상태와-셸의-tls-결과-비교하기">UI의 봉인 상태와 셸의 TLS 결과 비교하기</a></li>
+<li><a href="#1-알아-둘-개념">1. 알아 둘 개념</a></li>
+<li><a href="#2-인증서-만들기">2. 인증서 만들기</a></li>
+<li><a href="#3-tls로-서버-띄우기">3. TLS로 서버 띄우기</a></li>
+<li><a href="#4-클라이언트에서-검증-실패와-성공-보기">4. 클라이언트에서 검증 실패와 성공 보기</a></li>
+<li><a href="#5-tls-위에서-초기화와-조회">5. TLS 위에서 초기화와 조회</a></li>
+<li><a href="#6-운영에서-더-생각할-점">6. 운영에서 더 생각할 점</a></li>
+<li><a href="#7-정리">7. 정리</a></li>
+<li><a href="#8-확인-질문">8. 확인 질문</a></li>
+</ul>
+</div>
+</aside></div>
+<dialog id="search-dialog" aria-labelledby="search-title"><div class="search-heading"><h2 id="search-title">책 전체에서 찾기</h2><button id="search-close" type="button" aria-label="검색 닫기">닫기</button></div><label for="search-input">명령, 용어, 오류 메시지</label><input id="search-input" type="search" autocomplete="off" placeholder="예: secret-id, 봉인, permission denied"><p id="search-status" role="status">두 글자 이상 입력한다.</p><ol id="search-results"></ol></dialog>
+</body></html>

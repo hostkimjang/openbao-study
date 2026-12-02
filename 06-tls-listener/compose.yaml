@@ -1,0 +1,36 @@
+# 06장 TLS 리스너. 실습용 CA와 서버 인증서를 만들어 API를 TLS로 연다.
+name: openbao-study-06
+
+services:
+  # 인증서를 만드는 일회성 도구. alpine에 openssl을 내려받아 쓴다(인터넷 필요).
+  certgen:
+    image: alpine:3.22
+    entrypoint: ["sh", "/scripts/gen-tls.sh"]
+    volumes:
+      - ./gen-tls.sh:/scripts/gen-tls.sh:ro
+      - tls:/tls
+    profiles: ["tools"]
+
+  bao:
+    image: openbao/openbao:2.7.2
+    command: server
+    environment:
+      BAO_ADDR: https://127.0.0.1:8200
+    volumes:
+      - ./server.hcl:/openbao/config/server.hcl:ro
+      - bao-data:/openbao/file
+      - tls:/tls:ro
+
+  # 같은 네트워크의 다른 컨테이너에서 접속해 보는 클라이언트
+  client:
+    image: openbao/openbao:2.7.2
+    entrypoint: ["sleep", "infinity"]
+    init: true
+    environment:
+      BAO_ADDR: https://bao:8200
+    volumes:
+      - tls:/tls:ro
+
+volumes:
+  bao-data:
+  tls:

@@ -1,0 +1,44 @@
+# 07장 Unix 소켓 API. 같은 호스트에서 소켓 파일 권한이 있는 사용자만 API에 접속하게 한다.
+name: openbao-study-07
+
+services:
+  bao:
+    image: openbao/openbao:2.7.2
+    command: server
+    environment:
+      BAO_ADDR: unix:///run/openbao/api.sock
+    volumes:
+      - ./server.hcl:/openbao/config/server.hcl:ro
+      - bao-data:/openbao/file
+      - bao-socket:/run/openbao
+
+  # 소켓 그룹(GID 1000)에 속한 다른 사용자. Agent 같은 허용된 클라이언트 역할이다.
+  member:
+    image: openbao/openbao:2.7.2
+    user: "1001:1000"
+    entrypoint: ["sleep", "infinity"]
+    init: true
+    environment:
+      BAO_ADDR: unix:///run/openbao/api.sock
+    volumes:
+      - bao-socket:/run/openbao
+
+  # 소켓 그룹에 속하지 않은 사용자. 같은 호스트의 다른 앱 역할이다.
+  outsider:
+    image: openbao/openbao:2.7.2
+    user: "1002:2000"
+    entrypoint: ["sleep", "infinity"]
+    init: true
+    environment:
+      BAO_ADDR: unix:///run/openbao/api.sock
+    volumes:
+      - bao-socket:/run/openbao
+
+volumes:
+  bao-data:
+  # 소켓 파일을 둘 디렉터리. openbao(100)와 GID 1000 그룹만 들어갈 수 있다.
+  bao-socket:
+    driver_opts:
+      type: tmpfs
+      device: tmpfs
+      o: "size=1m,uid=100,gid=1000,mode=0750"

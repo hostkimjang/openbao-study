@@ -1,0 +1,347 @@
+<!doctype html>
+<html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="color-scheme" content="light"><title>04. AppRole로 서비스 인증하기 | OpenBao 스터디</title>
+<link rel="stylesheet" href="../assets/book.css"><script src="search-index.js" defer></script><script src="../assets/book.js" defer></script></head>
+<body><a class="skip" href="#content">본문으로 건너뛰기</a>
+<header class="topbar"><button id="menu-toggle" type="button" aria-expanded="false" aria-controls="book-nav">목차</button><a class="brand" href="index.html">OpenBao <span>스터디</span></a><span class="edition">2.7.2 실습 노트</span><button id="search-open" type="button">검색 <kbd>/</kbd></button></header>
+<div class="book-layout"><nav id="book-nav" aria-label="책 전체 목차"><p class="book-caption">키 관리 서비스를 앱에 연결하기</p><a href="index.html">OpenBao 스터디</a><p class="nav-group">처음 시작하기</p><a href="00-setup.html">00. 실습 준비</a><a href="01-dev-server.html">01. dev 서버로 KV v2 익히기</a><a href="02-server-and-unseal.html">02. 서버 모드에서 초기화와 봉인 해제</a><p class="nav-group">앱에 전달하기</p><a href="03-policies-and-tokens.html">03. 정책과 토큰</a><a href="04-approle.html" aria-current="page">04. AppRole로 서비스 인증하기</a><a href="05-agent.html">05. Agent로 비밀값을 파일로 전달하기</a><p class="nav-group">연결과 운영</p><a href="06-tls-listener.html">06. TLS 리스너</a><a href="07-unix-socket.html">07. Unix 소켓으로 API 노출 줄이기</a><a href="08-static-seal.html">08. static seal로 자동 해제하기</a><a href="09-operations.html">09. 운영 기초</a><a href="10-single-server.html">10. 단일 서버 종합 실습</a><p class="nav-group">찾아보기</p><a href="appendix-glossary.html">용어 정리</a><a href="appendix-openbao-2.7.2-notes.html">OpenBao 2.7.2에서 확인한 동작</a><a href="appendix-troubleshooting.html">문제 해결</a><p class="nav-group">문서 관리</p><a href="docs-authoring.html">문서와 HTML 책 관리</a><a href="docs-verification.html">문서 개정과 검증 기록</a><a class="source-link" href="../README.md">Markdown 원문</a></nav>
+<main id="content"><div class="reading-meta">개인 학습 프로젝트 · OpenBao 2.7.2 <a href="../04-approle/README.md">이 장의 원문</a></div><article><h1 id="04-approle로-서비스-인증하기">04. AppRole로 서비스 인증하기</h1>
+<p>03장에서는 운영자가 토큰을 직접 만들어 권한과 수명을 정했다. 이번에는 서비스가 스스로 로그인해 필요한 토큰을 받게 한다. 서버에서 돌아가는 서비스에는 매번 토큰을 입력해 줄 사람이 없기 때문이다.</p>
+<p>이 장에서는 AppRole 역할을 만들고 role-id와 secret-id로 로그인한다. 발급받은 토큰으로 비밀을 읽고, secret-id를 전달하는 응답 래핑과 자격증명 폐기까지 다룬다. <a href="03-policies-and-tokens.html">03장</a>의 정책·토큰·TTL을 전제로 하지만 실습은 OpenBao 2.7.2 dev 서버에서 새로 시작한다. 이전 장의 서버·토큰·변수는 사용하지 않는다. 05장의 Agent는 여기서 배운 로그인 과정을 파일 기반으로 자동화한다.</p>
+<h2 id="1-알아-둘-개념">1. 알아 둘 개념</h2>
+<p>AppRole은 <strong>서비스가 로그인해 토큰을 발급받는 인증 방식</strong>이다. 먼저 운영자가 역할을 만들고 그 역할에 정책과 수명 조건을 지정한다. 서비스는 다음 두 값을 로그인 API에 제출한다.</p>
+<div class="table-scroll" tabindex="0" role="region" aria-label="가로로 스크롤할 수 있는 표"><table>
+<thead>
+<tr>
+<th>값</th>
+<th>성격</th>
+<th>다루는 방법</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>role_id</code></td>
+<td>역할의 식별자. 사용자 이름에 가깝다</td>
+<td>그 값 하나만으로 로그인하지는 않지만 함부로 공개하지 않고 설치 설정에 둔다</td>
+</tr>
+<tr>
+<td><code>secret_id</code></td>
+<td>로그인할 때 쓰는 비밀. 비밀번호에 가깝다</td>
+<td>짧은 수명과 사용 횟수를 정해 필요할 때 발급한다</td>
+</tr>
+</tbody>
+</table></div>
+<p>문서에서 role-id·secret-id라고 부르는 값의 API 필드명은 밑줄을 쓴 <code>role_id</code>·<code>secret_id</code>다. 조회 경로의 끝에는 <code>/role-id</code>·<code>/secret-id</code>처럼 하이픈이 들어간다. 명령의 경로와 필드 이름을 서로 바꿔 쓰지 않는다.</p>
+<p>로그인에 성공하면 역할에 정한 정책과 TTL을 가진 <strong>앱 토큰</strong>을 받는다. 흐름은 <code>role-id + secret-id → AppRole 로그인 → 앱 토큰 → 비밀값 조회</code>다. secret-id를 비밀 조회의 <code>BAO_TOKEN</code>으로 보내지 않는다.</p>
+<p>새 secret-id는 발급할 때마다 다른 값이 나오며 <code>secret_id_accessor</code>라는 관리용 식별자도 가진다. 03장의 토큰 accessor와 비슷하게 조회·폐기에 쓰지만 관리 대상은 다르다. token accessor는 토큰을, secret-id accessor는 secret-id를 가리키므로 서로 바꿔 쓸 수 없다.</p>
+<p><strong>응답 래핑(response wrapping)</strong>은 서버가 원래 응답을 잠시 보관하고, 대신 1회용 래핑 토큰을 돌려주는 기능이다. 수신자는 그 토큰으로 서버에 unwrap을 요청해 원래 응답을 꺼낸다. 비밀이 토큰 문자열 안에 들어 있어 오프라인에서 디코딩하는 방식은 아니다.</p>
+<p>먼저 누군가 래핑을 풀면 수신자는 같은 토큰을 다시 풀 수 없다. 그래서 예상하지 못한 소비를 의심할 수 있다. 다만 만료·잘못된 값 등으로도 실패하므로 <strong>unwrap 오류만으로 가로채기를 확정하지는 않는다</strong>. 6절에서 정상 소비와 재사용 실패를 비교한다.</p>
+<p><a class="figure-open concept-figure" href="../assets/diagrams/ch04-credentials.png" target="_blank" rel="noopener"><img alt="role-id는 식별자, 래핑 토큰은 unwrap 때 한 번, secret-id는 로그인 때 한 번 쓰이고 이후 앱 토큰으로 값을 읽는 전달 순서" src="../assets/diagrams/ch04-credentials.png" /><span>개념도 · 좁은 화면에서는 좌우로 넘겨 보기 · 원본 크기로 열기 ↗</span></a></p>
+<p>한 번 푸는 래핑과 한 번 로그인하는 secret-id는 서로 다른 자료다. 각 수명은 해당 자료를 발급한 때부터 시작한다. 아래 실습에서 만드는 역할·래핑 조건을 순서도로 풀었으며 실제 전달 기록은 아니다. <a href="../assets/diagrams/ch04-credentials.html">그림을 크게 읽는 HTML</a></p>
+<h2 id="2-준비">2. 준비</h2>
+<p>호스트 PowerShell의 저장소 루트에서 이 장 폴더로 들어가 서버를 시작한다.</p>
+<div class="code-block"><div class="code-head"><span>PowerShell · 호스트에서 실행</span><button class="copy" type="button" aria-label="코드 복사">복사</button></div><pre><code class="language-powershell"><span class="nb">cd </span><span class="n">04-approle</span>
+<span class="n">docker</span> <span class="n">compose</span> <span class="n">up</span> <span class="n">-d</span>
+<span class="n">docker</span> <span class="n">compose</span> <span class="n">logs</span> <span class="n">bao</span>
+</code></pre></div>
+<p><a href="../04-approle/compose.yaml">compose.yaml</a>은 root 토큰을 <code>root</code>로 고정한 dev 서버와 읽기 전용 정책 폴더를 준비한다. 로그에서 <code>Root Token: root</code>와 dev 모드 메시지를 확인한다. 서버가 종료됐다면 로그의 오류를 먼저 확인한다.</p>
+<p><strong>웹 UI도 사용할 때만</strong> 같은 PowerShell의 <code>04-approle</code> 폴더에서 아래 두 줄을 실행한다. <code>web-ui</code>는 브라우저의 요청을 지금 띄운 <code>bao:8200</code>으로 전달하는 nginx 서비스다. 두 화면에서 같은 역할·토큰·KV 버전을 다룬다. <a href="../compose.web-dev.yaml">UI용 Compose 파일</a></p>
+<div class="code-block"><div class="code-head"><span>PowerShell · 호스트에서 실행</span><button class="copy" type="button" aria-label="코드 복사">복사</button></div><pre><code class="language-powershell"><span class="nv">$env:OPENBAO_STUDY_UI_PORT</span> <span class="p">=</span> <span class="s1">'18204'</span>
+<span class="n">docker</span> <span class="n">compose</span> <span class="o">-f</span> <span class="n">compose</span><span class="p">.</span><span class="n">yaml</span> <span class="o">-f</span> <span class="p">../</span><span class="n">compose</span><span class="p">.</span><span class="n">web-dev</span><span class="p">.</span><span class="n">yaml</span> <span class="n">up</span> <span class="n">-d</span> <span class="p">-</span><span class="n">-no-deps</span> <span class="n">web-ui</span>
+</code></pre></div>
+<p><a href="http://127.0.0.1:18204/ui/">04장 웹 UI</a>에서 <strong>Method</strong>를 <strong>Token</strong>으로 고르고 <strong>Token</strong> 칸에 <code>root</code>를 넣어 <strong>Sign In</strong>을 누른다. 이후 <strong>웹 콘솔</strong>은 왼쪽 위 터미널 모양의 <strong>Console</strong> 버튼으로 연다. 여기에 적는 명령은 한 줄씩 Enter로 실행한다. <code>$변수</code>, <code>$(...)</code>, 파일 리다이렉션은 컨테이너 셸에서 쓴다.</p>
+<p>UI 사용 여부와 관계없이 호스트에서 컨테이너 셸을 연다.</p>
+<div class="code-block"><div class="code-head"><span>PowerShell · 호스트에서 실행</span><button class="copy" type="button" aria-label="코드 복사">복사</button></div><pre><code class="language-powershell"><span class="n">docker</span> <span class="n">compose</span> <span class="n">exec</span> <span class="n">bao</span> <span class="n">sh</span>
+</code></pre></div>
+<p>이후 8절까지 같은 <code>bao</code> 컨테이너의 sh를 사용한다. 우선 운영자 역할로 로그인해 가짜 비밀과 정책을 준비한다.</p>
+<details>
+<summary>앱이 읽을 값과 정책을 웹에서 준비하기</summary>
+<p>root 창에서 <strong>Secrets Engines → secret/ → Create secret</strong>으로 <code>app/db</code>에 아래 예제의 두 필드를 저장한다. 이어서 <strong>Policies → ACL Policies → Create ACL policy</strong>에서 이름을 <code>app-read</code>로 입력하고 <a href="../04-approle/policies/app-read.hcl">이 장의 정책</a>을 붙여 넣어 저장한다. 이 경로를 택했다면 아래 셸에서는 로그인만 한다.</p>
+<p><a class="figure-open" href="../assets/screenshots/01-create-kv.png" target="_blank" rel="noopener"><img alt="앱이 읽을 값 두 개를 app/db에 넣는 양식" src="../assets/screenshots/01-create-kv.png" /><span class="screen-caption" aria-hidden="true">앱이 읽을 값 두 개를 app/db에 넣는 양식</span><span>원본 크기로 보기 ↗</span></a></p>
+<p><a class="figure-open" href="../assets/screenshots/03-create-policy.png" target="_blank" rel="noopener"><img alt="앱에 붙일 app-read 정책 등록 양식" src="../assets/screenshots/03-create-policy.png" /><span class="screen-caption" aria-hidden="true">앱에 붙일 app-read 정책 등록 양식</span><span>원본 크기로 보기 ↗</span></a></p>
+</details>
+<div class="code-block"><div class="code-head"><span>sh · 컨테이너 안에서 실행</span><button class="copy" type="button" aria-label="코드 복사">복사</button></div><pre><code class="language-sh">bao<span class="w"> </span>login<span class="w"> </span>root
+bao<span class="w"> </span>kv<span class="w"> </span>put<span class="w"> </span>secret/app/db<span class="w"> </span><span class="nv">username</span><span class="o">=</span>app<span class="w"> </span><span class="nv">password</span><span class="o">=</span>not-a-real-secret-v1
+bao<span class="w"> </span>policy<span class="w"> </span>write<span class="w"> </span>app-read<span class="w"> </span>/policies/app-read.hcl
+</code></pre></div>
+<p><a href="../04-approle/policies/app-read.hcl">policies/app-read.hcl</a>은 <code>secret/data/app/*</code>를 읽도록 허용한다. 호스트의 <code>policies</code> 폴더가 컨테이너 <code>/policies</code>에 <code>:ro</code>로 연결되어 있고, <code>policy write</code>가 그 파일을 서버에 <code>app-read</code>라는 이름으로 등록한다.</p>
+<p>지금부터는 한 셸에서 운영자와 서비스의 행동을 번갈아 흉내 낸다. CLI 로그인 파일에는 계속 운영자 root 토큰이 남아 있다. 서비스 요청에서만 <code>BAO_TOKEN=...</code>을 명령 앞에 붙여 앱 토큰으로 전환한다.</p>
+<h2 id="3-approle-역할-만들기">3. AppRole 역할 만들기</h2>
+<p>먼저 운영자로 인증 방식을 서버의 경로에 연결한다. 이 작업을 <strong>마운트</strong>라고 한다. 아래 표에서 활성화는 한쪽에서만 하고 목록은 양쪽에서 확인해도 된다.</p>
+<div class="table-scroll" tabindex="0" role="region" aria-label="가로로 스크롤할 수 있는 표"><table>
+<thead>
+<tr>
+<th>작업</th>
+<th>웹 UI (root)</th>
+<th>컨테이너 sh (root)</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>AppRole 활성화</td>
+<td><strong>Access → Authentication methods → Enable new method → AppRole → Next</strong>. <strong>Path</strong>를 기본값 <code>approle</code>로 두고 <strong>Enable Method</strong>를 누른다</td>
+<td><code>bao auth enable approle</code></td>
+</tr>
+<tr>
+<td>마운트 확인</td>
+<td><strong>Access → Authentication methods</strong> 목록에서 <code>approle/</code>을 찾는다</td>
+<td><code>bao auth list</code>의 Path 열에서 <code>approle/</code>을 찾는다</td>
+</tr>
+</tbody>
+</table></div>
+<details>
+<summary>AppRole 선택과 마운트 양식 보기</summary>
+<p>처음 켜는 경우 <strong>AppRole → Next</strong>를 눌러 다음 화면의 <strong>Path</strong>를 확인한다. 기본값 <code>approle</code>을 써야 이후 명령의 경로와 맞는다.</p>
+<p><a class="figure-open" href="../assets/screenshots/04-select-approle.png" target="_blank" rel="noopener"><img alt="인증 방식 중 AppRole을 선택한 화면" src="../assets/screenshots/04-select-approle.png" /><span class="screen-caption" aria-hidden="true">인증 방식 중 AppRole을 선택한 화면</span><span>원본 크기로 보기 ↗</span></a></p>
+<p><a class="figure-open" href="../assets/screenshots/04-enable-approle.png" target="_blank" rel="noopener"><img alt="Path에 approle이 들어간 마운트 양식" src="../assets/screenshots/04-enable-approle.png" /><span class="screen-caption" aria-hidden="true">Path에 approle이 들어간 마운트 양식</span><span>원본 크기로 보기 ↗</span></a></p>
+</details>
+<p><a class="figure-open" href="../assets/screenshots/04-auth-methods.png" target="_blank" rel="noopener"><img alt="04장 인증 방식 목록에 approle/이 보인다. 이 단계에서 활성화한 것은 인증 방식이며 역할 app은 다음 단계에서 만든다." src="../assets/screenshots/04-auth-methods.png" /><span class="screen-caption" aria-hidden="true">04장 인증 방식 목록에 approle/이 보인다. 이 단계에서 활성화한 것은 인증 방식이며 역할 app은 다음 단계에서 만든다.</span><span>원본 크기로 보기 ↗</span></a></p>
+<p>마운트가 이미 보이면 활성화를 건너뛴다. 이제 <code>auth/approle/</code> 아래에 서비스가 사용할 역할 <code>app</code>을 만든다. 마운트 화면의 <strong>Method Options</strong>에 있는 TTL은 인증 방식 전체에 적용하는 설정이다. 이 실습의 15분·10분은 아래처럼 <strong>역할</strong>에 지정한다. 웹 콘솔과 sh 중 한쪽의 쓰기 명령만 실행한다.</p>
+<p><strong>웹 콘솔</strong></p>
+<div class="code-block"><div class="code-head"><span>OpenBao 웹 화면 · Console에서 한 줄씩 실행</span><button class="copy" type="button" aria-label="코드 복사">복사</button></div><pre><code class="language-openbao-console">write auth/approle/role/app token_policies=app-read token_ttl=15m token_max_ttl=15m secret_id_ttl=10m secret_id_num_uses=1
+</code></pre></div>
+<p><strong>컨테이너 sh</strong></p>
+<div class="code-block"><div class="code-head"><span>sh · 컨테이너 안에서 실행</span><button class="copy" type="button" aria-label="코드 복사">복사</button></div><pre><code class="language-sh">bao<span class="w"> </span>write<span class="w"> </span>auth/approle/role/app<span class="w"> </span><span class="se">\</span>
+<span class="w">    </span><span class="nv">token_policies</span><span class="o">=</span>app-read<span class="w"> </span><span class="se">\</span>
+<span class="w">    </span><span class="nv">token_ttl</span><span class="o">=</span>15m<span class="w"> </span><span class="se">\</span>
+<span class="w">    </span><span class="nv">token_max_ttl</span><span class="o">=</span>15m<span class="w"> </span><span class="se">\</span>
+<span class="w">    </span><span class="nv">secret_id_ttl</span><span class="o">=</span>10m<span class="w"> </span><span class="se">\</span>
+<span class="w">    </span><span class="nv">secret_id_num_uses</span><span class="o">=</span><span class="m">1</span>
+</code></pre></div>
+<p><code>bao write</code>는 지정한 API 경로로 필드를 보내 설정하거나 작업을 요청하는 일반 명령이다. KV 비밀만 저장하는 <code>bao kv put</code>과 구별한다. 줄 끝 <code>\</code>는 sh에서 같은 명령이 다음 줄에 이어진다는 뜻이다. 역슬래시 뒤에 공백이나 주석을 붙이지 않고 마지막 줄에는 쓰지 않는다. 이 명령은 PowerShell이 아닌 컨테이너 sh에서 실행한다.</p>
+<div class="table-scroll" tabindex="0" role="region" aria-label="가로로 스크롤할 수 있는 표"><table>
+<thead>
+<tr>
+<th>설정</th>
+<th>뜻</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>token_policies=app-read</code></td>
+<td>로그인에 성공해 받을 토큰에 app-read 정책을 붙인다</td>
+</tr>
+<tr>
+<td><code>token_ttl=15m</code></td>
+<td>로그인에서 토큰을 발급받을 때 초기 수명을 15분으로 요청한다</td>
+</tr>
+<tr>
+<td><code>token_max_ttl=15m</code></td>
+<td>그 토큰을 갱신하더라도 발급 후 최대 15분까지 사용하도록 제한한다</td>
+</tr>
+<tr>
+<td><code>secret_id_ttl=10m</code></td>
+<td>secret-id 발급 후 로그인에 사용할 수 있는 시간을 10분으로 정한다</td>
+</tr>
+<tr>
+<td><code>secret_id_num_uses=1</code></td>
+<td>그 secret-id로 성공할 수 있는 로그인을 1회로 제한한다</td>
+</tr>
+</tbody>
+</table></div>
+<p>secret-id의 10분은 <strong>secret-id를 발급할 때</strong>, 앱 토큰의 15분은 <strong>로그인에 성공해 토큰을 받을 때</strong> 시작한다. secret-id가 한 번 쓰여 소모되어도 이미 받은 앱 토큰이 즉시 폐기되지는 않는다. 로그인 자격과 로그인 결과의 수명이 서로 다르다.</p>
+<p>역할을 다시 저장할 필요 없이 웹 콘솔의 <code>read auth/approle/role/app</code> 또는 sh의 <code>bao read auth/approle/role/app</code>으로 설정을 읽는다. 웹 콘솔의 API 응답에서 <code>token_ttl</code>과 <code>token_max_ttl</code>은 각각 900초, <code>secret_id_ttl</code>은 600초, <code>secret_id_num_uses</code>는 1이다.</p>
+<p>역할을 쓴 다음 읽어 보면 토큰의 수명과 secret-id의 수명이 따로 나온다. 특히 <code>secret_id_num_uses</code>가 1인지 확인한다.</p>
+<p><a class="figure-open" href="../assets/screenshots/04-role-write.png" target="_blank" rel="noopener"><img alt="역할 app 설정 저장에 성공한 웹 콘솔" src="../assets/screenshots/04-role-write.png" /><span class="screen-caption" aria-hidden="true">역할 app 설정 저장에 성공한 웹 콘솔</span><span>원본 크기로 보기 ↗</span></a></p>
+<p><a class="figure-open" href="../assets/screenshots/04-role-read.png" target="_blank" rel="noopener"><img alt="역할 app에 저장된 정책과 TTL 및 사용 횟수" src="../assets/screenshots/04-role-read.png" /><span class="screen-caption" aria-hidden="true">역할 app에 저장된 정책과 TTL 및 사용 횟수</span><span>원본 크기로 보기 ↗</span></a></p>
+<h2 id="4-role-id와-secret-id-받기">4. role-id와 secret-id 받기</h2>
+<p>4~5절은 <strong>웹 콘솔 또는 컨테이너 sh 한쪽을 골라 로그인까지</strong> 이어서 진행한다. role-id는 다시 읽어도 같은 값이지만, secret-id 발급 명령은 실행할 때마다 유효한 비밀을 하나 더 만든다.</p>
+<div class="table-scroll" tabindex="0" role="region" aria-label="가로로 스크롤할 수 있는 표"><table>
+<thead>
+<tr>
+<th>작업</th>
+<th>웹 콘솔</th>
+<th>컨테이너 sh</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>역할 식별자 읽기</td>
+<td><code>read auth/approle/role/app/role-id</code> 결과의 <code>role_id</code>를 다음 절에 쓴다</td>
+<td><code>ROLE_ID=$(bao read -field=role_id auth/approle/role/app/role-id)</code></td>
+</tr>
+<tr>
+<td>로그인용 비밀 1개 발급</td>
+<td><code>write -f auth/approle/role/app/secret-id</code> 결과의 <code>secret_id</code>를 쓴다. 함께 보이는 <code>secret_id_accessor</code>는 관리용이다</td>
+<td><code>SECRET_ID=$(bao write -f -field=secret_id auth/approle/role/app/secret-id)</code></td>
+</tr>
+</tbody>
+</table></div>
+<p><code>-f</code>는 보낼 필드 없이 발급 요청을 보낸다. sh에서 <code>-field</code>와 <code>$(...)</code>를 함께 쓰면 결과 중 필요한 값 하나만 변수에 담는다. <strong>이 셸을 열어 둔 채</strong> 다음 절로 간다.</p>
+<p>첫 요청에서 얻은 <code>role_id</code>와 두 번째 요청에서 얻은 <code>secret_id</code>를 다음 절에 쓴다. 두 번째 응답의 <code>secret_id_accessor</code>는 7절의 관리 작업에 쓴다.</p>
+<p><a class="figure-open" href="../assets/screenshots/04-role-id.png" target="_blank" rel="noopener"><img alt="역할 식별자 role_id 조회 결과" src="../assets/screenshots/04-role-id.png" /><span class="screen-caption" aria-hidden="true">역할 식별자 role_id 조회 결과</span><span>원본 크기로 보기 ↗</span></a></p>
+<p><a class="figure-open" href="../assets/screenshots/04-secret-id.png" target="_blank" rel="noopener"><img alt="secret_id와 별도 관리용 accessor를 받은 발급 결과" src="../assets/screenshots/04-secret-id.png" /><span class="screen-caption" aria-hidden="true">secret_id와 별도 관리용 accessor를 받은 발급 결과</span><span>원본 크기로 보기 ↗</span></a></p>
+<h2 id="5-로그인하고-받은-토큰-쓰기">5. 로그인하고 받은 토큰 쓰기</h2>
+<p>발급 후 10분 안에 아직 쓰지 않은 secret-id로 한 번 로그인한다. 2.7.2 로그인 화면의 <strong>Method</strong> 목록에는 AppRole 입력 폼이 없다. 브라우저에서는 root로 열어 둔 <strong>Console</strong>에서 로그인 API를 호출할 수 있다.</p>
+<p><strong>웹 콘솔을 골랐다면</strong> 아래 두 자리표시자 전체를 4절에서 받은 실제 값으로 바꿔 한 줄로 실행한다. JSON 응답의 <code>auth.policies</code>에서 <code>app-read</code>와 <code>default</code>를, <code>auth.lease_duration</code>에서 900초를 확인한다. <code>auth.client_token</code>이 앱 토큰이다. 웹 콘솔에서 API를 호출해도 현재 브라우저 세션은 계속 root다.</p>
+<div class="code-block"><div class="code-head"><span>OpenBao 웹 화면 · Console에서 한 줄씩 실행</span><button class="copy" type="button" aria-label="코드 복사">복사</button></div><pre><code class="language-openbao-console">write -format=json auth/approle/login role_id=받은_role_id secret_id=받은_secret_id
+</code></pre></div>
+<p>로그인에 성공하면 응답의 <code>auth</code>에 앱 토큰과 정책이 나온다. 이 토큰으로 조회할 때는 새 창에 로그인한다. 원래 창의 로그인은 여전히 root다.</p>
+<p><a class="figure-open" href="../assets/screenshots/04-login-ok.png" target="_blank" rel="noopener"><img alt="AppRole 로그인 요청이 반환한 앱 토큰의 정책과 수명" src="../assets/screenshots/04-login-ok.png" /><span class="screen-caption" aria-hidden="true">AppRole 로그인 요청이 반환한 앱 토큰의 정책과 수명</span><span>원본 크기로 보기 ↗</span></a></p>
+<p>이 경로에서는 <strong>컨테이너 sh</strong>에서 아래 한 줄을 실행한 다음, 방금 받은 <code>auth.client_token</code> 값만 붙여 넣고 Enter를 누른다. 이후 비밀 조회와 8절의 회수에 같은 토큰을 쓴다.</p>
+<div class="code-block"><div class="code-head"><span>sh · 컨테이너 안에서 실행</span><button class="copy" type="button" aria-label="코드 복사">복사</button></div><pre><code class="language-sh"><span class="nv">IFS</span><span class="o">=</span><span class="w"> </span><span class="nb">read</span><span class="w"> </span>-r<span class="w"> </span>APP_TOKEN
+</code></pre></div>
+<p><strong>sh를 골랐다면</strong> 웹 로그인과 붙여넣기를 건너뛰고, 같은 sh에서 로그인 결과의 토큰을 바로 저장한다.</p>
+<div class="code-block"><div class="code-head"><span>sh · 컨테이너 안에서 실행</span><button class="copy" type="button" aria-label="코드 복사">복사</button></div><pre><code class="language-sh"><span class="nv">APP_TOKEN</span><span class="o">=</span><span class="k">$(</span>bao<span class="w"> </span>write<span class="w"> </span>-field<span class="o">=</span>token<span class="w"> </span>auth/approle/login<span class="w"> </span><span class="nv">role_id</span><span class="o">=</span><span class="s2">"</span><span class="nv">$ROLE_ID</span><span class="s2">"</span><span class="w"> </span><span class="nv">secret_id</span><span class="o">=</span><span class="s2">"</span><span class="nv">$SECRET_ID</span><span class="s2">"</span><span class="k">)</span>
+</code></pre></div>
+<p><strong>두 경로 공통</strong>으로 컨테이너 sh에서 아래 두 명령을 실행한다. 첫 줄 결과에서 <code>policies</code>에 <code>app-read</code>와 <code>default</code>가 있고 <code>ttl</code>이 15분 이하인지 확인한다. <code>root</code>가 보이면 운영자 토큰을 넣은 것이므로 앱 토큰을 다시 확인한다. 둘째 줄이 <code>not-a-real-secret-v1</code>이면 앱 토큰으로 읽기에 성공했다. <code>${APP_TOKEN:?앱 토큰 필요}</code>는 값이 비었을 때 요청을 멈춘다.</p>
+<div class="code-block"><div class="code-head"><span>sh · 컨테이너 안에서 실행</span><button class="copy" type="button" aria-label="코드 복사">복사</button></div><pre><code class="language-sh"><span class="nv">BAO_TOKEN</span><span class="o">=</span><span class="s2">"</span><span class="si">${</span><span class="nv">APP_TOKEN</span><span class="p">:?앱 토큰 필요</span><span class="si">}</span><span class="s2">"</span><span class="w"> </span>bao<span class="w"> </span>token<span class="w"> </span>lookup
+<span class="nv">BAO_TOKEN</span><span class="o">=</span><span class="s2">"</span><span class="si">${</span><span class="nv">APP_TOKEN</span><span class="p">:?앱 토큰 필요</span><span class="si">}</span><span class="s2">"</span><span class="w"> </span>bao<span class="w"> </span>kv<span class="w"> </span>get<span class="w"> </span>-field<span class="o">=</span>password<span class="w"> </span>secret/app/db
+</code></pre></div>
+<p>앱 권한을 브라우저에서도 확인하려면 별도의 <strong>비공개 창</strong>에서 04장 UI를 열고 <strong>Method → Token</strong>으로 같은 앱 토큰(sh의 <code>token lookup</code> 결과 중 <code>id</code>)을 입력해 로그인한다. 웹 콘솔에서 <code>read auth/token/lookup-self</code>로 <code>policies</code>와 남은 <code>ttl</code>을, <code>kv-get secret/app/db</code>로 비밀의 <code>data</code>와 버전을 확인한다. 이 정책은 알려진 데이터 경로를 읽을 수 있지만 폴더를 나열할 권한은 없다. 운영 단계는 원래 root 창에서 계속한다.</p>
+<details>
+<summary>앱 토큰으로 로그인한 창 보기</summary>
+<p>앱 토큰으로 연 창에서 정책에 <code>app-read</code>가 있고 <code>kv-get</code>이 실습 비밀번호를 반환하는지 차례로 확인한다.</p>
+<p><a class="figure-open" href="../assets/screenshots/04-app-policies.png" target="_blank" rel="noopener"><img alt="앱 토큰의 자기 조회에 표시된 policies" src="../assets/screenshots/04-app-policies.png" /><span class="screen-caption" aria-hidden="true">앱 토큰의 자기 조회에 표시된 policies</span><span>원본 크기로 보기 ↗</span></a></p>
+<p><a class="figure-open" href="../assets/screenshots/04-app-read.png" target="_blank" rel="noopener"><img alt="앱 토큰이 알고 있는 app/db 경로에서 읽은 KV 응답" src="../assets/screenshots/04-app-read.png" /><span class="screen-caption" aria-hidden="true">앱 토큰이 알고 있는 app/db 경로에서 읽은 KV 응답</span><span>원본 크기로 보기 ↗</span></a></p>
+</details>
+<p><strong>재사용 거부 확인.</strong> 웹 콘솔에서는 방금 제출한 로그인 명령을 그대로 한 번 더 보낸다. sh에서는 아래처럼 기존 <code>APP_TOKEN</code>에 대입하지 않고 요청한다. 두 경우 모두 첫 로그인에서 secret-id의 사용 횟수를 다 썼으므로 <code>invalid role or secret ID</code>가 예상된다. 성공 때 받은 앱 토큰은 계속 쓸 수 있다.</p>
+<div class="code-block"><div class="code-head"><span>sh · 컨테이너 안에서 실행</span><button class="copy" type="button" aria-label="코드 복사">복사</button></div><pre><code class="language-sh">bao<span class="w"> </span>write<span class="w"> </span>auth/approle/login<span class="w"> </span><span class="nv">role_id</span><span class="o">=</span><span class="s2">"</span><span class="nv">$ROLE_ID</span><span class="s2">"</span><span class="w"> </span><span class="nv">secret_id</span><span class="o">=</span><span class="s2">"</span><span class="nv">$SECRET_ID</span><span class="s2">"</span>
+</code></pre></div>
+<p>같은 secret-id를 두 번째로 제출한 응답이다. 비교할 때는 성공 응답에 있던 앱 토큰과 거부된 로그인에 쓴 secret-id를 구분한다.</p>
+<p><a class="figure-open" href="../assets/screenshots/04-login-refused.png" target="_blank" rel="noopener"><img alt="1회용 secret-id 재사용에 invalid role or secret ID가 표시된 화면" src="../assets/screenshots/04-login-refused.png" /><span class="screen-caption" aria-hidden="true">1회용 secret-id 재사용에 invalid role or secret ID가 표시된 화면</span><span>원본 크기로 보기 ↗</span></a></p>
+<p>첫 로그인부터 <code>invalid role or secret ID</code>라면 두 번째 시도에서 의도한 실패와 구별한다. secret-id의 만료·소비·폐기 여부와 역할 식별자를 확인하고 새 secret-id를 발급한다. 같은 실패 값으로 반복 로그인하지 않는다.</p>
+<h2 id="6-응답-래핑으로-secret-id-전달하기">6. 응답 래핑으로 secret-id 전달하기</h2>
+<p>이번에는 운영자가 새 secret-id를 발급하고 수신자가 서버에서 딱 한 번 꺼내 본다. 아래 두 경로 중 <strong>하나만</strong> 따라간다. 양쪽 모두 secret-id 발급 시 응답을 2분 동안 래핑한다. 안에 든 secret-id의 수명 10분도 발급 시점에 시작하므로 나중에 풀어도 10분이 새로 주어지지 않는다.</p>
+<p><strong>웹 UI에서 발급하고 수신하기</strong></p>
+<ol>
+<li>root 웹 콘솔에 <code>write -wrap-ttl=2m -f auth/approle/role/app/secret-id</code>를 입력한다. 결과의 <code>token</code>을 복사한다. 이 값은 secret-id가 담긴 응답을 꺼낼 래핑 토큰이다.</li>
+<li><strong>Tools → Lookup</strong>에서 <strong>Wrapped token</strong>에 그 토큰을 붙여 넣고 <strong>Lookup token</strong>을 누른다. <strong>Creation path</strong>가 <code>auth/approle/role/app/secret-id</code>인지, <strong>Creation TTL</strong>이 발급 시 지정한 2분(120초)인지 확인한다. 조회만으로 토큰이 소비되지는 않는다.</li>
+<li>발급 후 2분 안에 <strong>Tools → Unwrap</strong>에서 같은 토큰을 <strong>Wrapped token</strong>에 넣고 <strong>Unwrap data</strong>를 한 번 누른다. <strong>Data</strong>에 <code>secret_id</code>와 <code>secret_id_accessor</code>가 나오면 수신이 끝났다. 여기서 sh의 첫 unwrap까지 실행하면 이미 사용한 토큰을 다시 풀게 된다.</li>
+</ol>
+<details>
+<summary>발급 → Lookup → Unwrap 화면 따라가기</summary>
+<p>먼저 발급 응답의 래핑 토큰으로 <strong>Lookup</strong>을 한다. 받은 경로와 TTL을 확인했으면 같은 토큰을 <strong>Unwrap</strong>에 넣는다. <strong>Data</strong>에서 로그인에 쓸 <code>secret_id</code>를 찾는다.</p>
+<p><a class="figure-open" href="../assets/screenshots/04-wrap.png" target="_blank" rel="noopener"><img alt="래핑 TTL을 붙여 secret-id 응답을 발급받은 웹 콘솔" src="../assets/screenshots/04-wrap.png" /><span class="screen-caption" aria-hidden="true">래핑 TTL을 붙여 secret-id 응답을 발급받은 웹 콘솔</span><span>원본 크기로 보기 ↗</span></a></p>
+<p><a class="figure-open" href="../assets/screenshots/04-wrap-lookup.png" target="_blank" rel="noopener"><img alt="Lookup으로 확인한 Creation path와 Creation TTL" src="../assets/screenshots/04-wrap-lookup.png" /><span class="screen-caption" aria-hidden="true">Lookup으로 확인한 Creation path와 Creation TTL</span><span>원본 크기로 보기 ↗</span></a></p>
+<p><a class="figure-open" href="../assets/screenshots/04-unwrap-form.png" target="_blank" rel="noopener"><img alt="Wrapped token 입력란과 Unwrap data 버튼" src="../assets/screenshots/04-unwrap-form.png" /><span class="screen-caption" aria-hidden="true">Wrapped token 입력란과 Unwrap data 버튼</span><span>원본 크기로 보기 ↗</span></a></p>
+<p><a class="figure-open" href="../assets/screenshots/04-unwrap-data.png" target="_blank" rel="noopener"><img alt="Unwrap이 성공한 뒤 Data에 표시된 secret_id와 accessor" src="../assets/screenshots/04-unwrap-data.png" /><span class="screen-caption" aria-hidden="true">Unwrap이 성공한 뒤 Data에 표시된 secret_id와 accessor</span><span>원본 크기로 보기 ↗</span></a></p>
+</details>
+<p><strong>컨테이너 sh에서 발급하고 수신하기</strong></p>
+<div class="code-block"><div class="code-head"><span>sh · 컨테이너 안에서 실행</span><button class="copy" type="button" aria-label="코드 복사">복사</button></div><pre><code class="language-sh"><span class="nv">WRAP</span><span class="o">=</span><span class="k">$(</span>bao<span class="w"> </span>write<span class="w"> </span>-wrap-ttl<span class="o">=</span>2m<span class="w"> </span>-field<span class="o">=</span>wrapping_token<span class="w"> </span>-f<span class="w"> </span>auth/approle/role/app/secret-id<span class="k">)</span>
+bao<span class="w"> </span>write<span class="w"> </span>sys/wrapping/lookup<span class="w"> </span><span class="nv">token</span><span class="o">=</span><span class="s2">"</span><span class="nv">$WRAP</span><span class="s2">"</span>
+</code></pre></div>
+<p><code>creation_path</code>가 <code>auth/approle/role/app/secret-id</code>, <code>creation_ttl</code>이 <code>2m</code>인지 확인한다. 후자는 생성 시 정한 수명이다. 발급 후 2분 안에 아래 명령으로 원래 응답의 <code>secret_id</code>와 <code>secret_id_accessor</code>를 꺼낸다.</p>
+<div class="code-block"><div class="code-head"><span>sh · 컨테이너 안에서 실행</span><button class="copy" type="button" aria-label="코드 복사">복사</button></div><pre><code class="language-sh">bao<span class="w"> </span>unwrap<span class="w"> </span><span class="s2">"</span><span class="nv">$WRAP</span><span class="s2">"</span>
+</code></pre></div>
+<p>첫 unwrap은 래핑 토큰만 소비한다. 안에 있던 secret-id는 아직 로그인에 쓸 수 있다. <strong>재사용 거부</strong>를 보려면 UI에서는 <strong>Back</strong>으로 돌아가 같은 토큰을 다시 제출하고, sh를 골랐다면 같은 unwrap 명령을 다시 실행한다. 다음은 CLI의 오류 예다.</p>
+<p>같은 래핑 토큰을 다시 제출하면 앞서 본 <strong>Data</strong> 대신 오류가 나온다.</p>
+<p><a class="figure-open" href="../assets/screenshots/04-unwrap-refused.png" target="_blank" rel="noopener"><img alt="이미 소비한 래핑 토큰으로 두 번째 Unwrap을 요청한 오류 화면" src="../assets/screenshots/04-unwrap-refused.png" /><span class="screen-caption" aria-hidden="true">이미 소비한 래핑 토큰으로 두 번째 Unwrap을 요청한 오류 화면</span><span>원본 크기로 보기 ↗</span></a></p>
+<div class="code-block"><div class="code-head"><span>출력 / 형식 예시</span></div><pre><code class="language-text">* wrapping token is not valid or does not exist
+</code></pre></div>
+<p>이번에는 앞에서 직접 한 번 풀었으므로 실패 원인이 분명하다. 하지만 실제 수신자의 첫 시도에서 이 오류가 나왔다면 아래를 확인한다.</p>
+<ul>
+<li>발급 후 2분이 지나 만료됐는가?</li>
+<li>자동 처리나 다른 작업자가 이미 같은 토큰을 사용했는가?</li>
+<li>잘못된 토큰을 복사했거나 다른 서버로 요청했는가?</li>
+<li>예상하지 못한 누군가가 먼저 소비했을 가능성이 있는가?</li>
+</ul>
+<p>오류 하나로 가로채기를 확정하지 않는다. 수신자가 값을 받지 못했고 소비 경위를 설명할 수 없다면 발급 담당자와 해당 자격증명을 확인하고, 의심되는 secret-id는 폐기한 뒤 새로 발급해 전달한다. 다른 서비스가 쓰는 secret-id까지 일괄 폐기하는 것은 이 실습의 대응이 아니다. 래핑의 목적과 별도 TTL은 <a href="https://openbao.org/docs/concepts/response-wrapping/">공식 응답 래핑 설명</a>을 참고한다.</p>
+<h2 id="7-secret-id-목록-보기와-폐기">7. secret-id 목록 보기와 폐기</h2>
+<p>운영자는 accessor로 발급 내역을 관리한다. 아래 셸 실습을 택하면 2절의 컨테이너 sh에서 root로 역할 식별자를 변수에 담고 목록을 조회한다. 웹으로 이어갈 때는 바로 아래의 화면 설명을 펼친다.</p>
+<details>
+<summary>웹에서 secret-id의 accessor 조회·폐기하기</summary>
+<p>웹으로 계속하려면 root Console에서 <code>write -f auth/approle/role/app/secret-id</code>로 새 자격을 하나 발급하고 그 응답의 <code>secret_id_accessor</code>를 보관한다. <code>list auth/approle/role/app/secret-id</code>로 목록을 연 뒤 아래 두 명령의 자리표시자를 그 accessor로 바꾼다. 다른 항목을 폐기하지 않도록 <strong>lookup</strong>의 TTL과 사용 횟수를 먼저 확인한다. 웹에서 폐기했다면 셸에서 같은 작업을 반복하지 않는다.</p>
+<div class="code-block"><div class="code-head"><span>OpenBao 웹 화면 · Console에서 한 줄씩 실행</span><button class="copy" type="button" aria-label="코드 복사">복사</button></div><pre><code class="language-openbao-console">write auth/approle/role/app/secret-id-accessor/lookup secret_id_accessor=받은_accessor
+</code></pre></div>
+<div class="code-block"><div class="code-head"><span>OpenBao 웹 화면 · Console에서 한 줄씩 실행</span><button class="copy" type="button" aria-label="코드 복사">복사</button></div><pre><code class="language-openbao-console">write auth/approle/role/app/secret-id-accessor/destroy secret_id_accessor=받은_accessor
+</code></pre></div>
+<p><a class="figure-open" href="../assets/screenshots/04-accessors.png" target="_blank" rel="noopener"><img alt="해당 역할의 secret-id accessor 목록" src="../assets/screenshots/04-accessors.png" /><span class="screen-caption" aria-hidden="true">해당 역할의 secret-id accessor 목록</span><span>원본 크기로 보기 ↗</span></a></p>
+<p><a class="figure-open" href="../assets/screenshots/04-accessor-detail.png" target="_blank" rel="noopener"><img alt="지정한 accessor로 확인한 secret-id의 수명과 남은 사용 한도" src="../assets/screenshots/04-accessor-detail.png" /><span class="screen-caption" aria-hidden="true">지정한 accessor로 확인한 secret-id의 수명과 남은 사용 한도</span><span>원본 크기로 보기 ↗</span></a></p>
+<p><a class="figure-open" href="../assets/screenshots/04-accessor-destroy.png" target="_blank" rel="noopener"><img alt="지정한 accessor에 해당하는 secret-id의 폐기 성공 응답" src="../assets/screenshots/04-accessor-destroy.png" /><span class="screen-caption" aria-hidden="true">지정한 accessor에 해당하는 secret-id의 폐기 성공 응답</span><span>원본 크기로 보기 ↗</span></a></p>
+</details>
+<div class="code-block"><div class="code-head"><span>sh · 컨테이너 안에서 실행</span><button class="copy" type="button" aria-label="코드 복사">복사</button></div><pre><code class="language-sh"><span class="nv">ROLE_ID</span><span class="o">=</span><span class="k">$(</span>bao<span class="w"> </span><span class="nb">read</span><span class="w"> </span>-field<span class="o">=</span>role_id<span class="w"> </span>auth/approle/role/app/role-id<span class="k">)</span>
+bao<span class="w"> </span>list<span class="w"> </span>auth/approle/role/app/secret-id
+</code></pre></div>
+<p><code>bao list</code>의 결과에는 accessor들이 나온다. 5절에서 로그인에 쓴 1회용 secret-id는 목록에서 빠진다. 6절에서 unwrap만 한 secret-id는 아직 로그인에 쓰지 않았으므로 만료 전까지 남을 수 있다.</p>
+<p>폐기 대상으로 삼을 새 secret-id를 하나 발급하고 JSON 형식으로 본다.</p>
+<div class="code-block"><div class="code-head"><span>sh · 컨테이너 안에서 실행</span><button class="copy" type="button" aria-label="코드 복사">복사</button></div><pre><code class="language-sh">bao<span class="w"> </span>write<span class="w"> </span>-f<span class="w"> </span>-format<span class="o">=</span>json<span class="w"> </span>auth/approle/role/app/secret-id
+</code></pre></div>
+<p><code>-format=json</code>은 표 대신 JSON 응답을 출력한다. 다음 두 줄의 따옴표 안을 방금 받은 한 쌍의 값으로 바꿔 실행한다. JSON의 따옴표·쉼표는 복사하지 않는다.</p>
+<div class="code-block"><div class="code-head"><span>sh · 컨테이너 안에서 실행</span><button class="copy" type="button" aria-label="코드 복사">복사</button></div><pre><code class="language-sh"><span class="nv">DESTROY_ACCESSOR</span><span class="o">=</span><span class="s1">'받은_secret_id_accessor'</span>
+<span class="nv">DESTROY_SECRET_ID</span><span class="o">=</span><span class="s1">'같은_응답의_secret_id'</span>
+</code></pre></div>
+<p>먼저 관리 대상으로 고른 secret-id를 조회한다.</p>
+<div class="code-block"><div class="code-head"><span>sh · 컨테이너 안에서 실행</span><button class="copy" type="button" aria-label="코드 복사">복사</button></div><pre><code class="language-sh">bao<span class="w"> </span>write<span class="w"> </span>auth/approle/role/app/secret-id-accessor/lookup<span class="w"> </span><span class="nv">secret_id_accessor</span><span class="o">=</span><span class="s2">"</span><span class="nv">$DESTROY_ACCESSOR</span><span class="s2">"</span>
+</code></pre></div>
+<p><code>lookup</code> 응답의 <code>expiration_time</code>, <code>secret_id_num_uses</code>, <code>secret_id_ttl</code>을 읽는다. 해당 자격의 만료 시각과 사용 제한을 보는 것이지 앱 토큰의 TTL을 보는 것은 아니다. 이 API는 식별자를 입력 필드로 받아 조회하므로 일반 <code>bao read</code> 대신 <code>bao write</code>를 사용한다.</p>
+<p>다음으로 같은 accessor가 가리키는 secret-id를 폐기한다.</p>
+<div class="code-block"><div class="code-head"><span>sh · 컨테이너 안에서 실행</span><button class="copy" type="button" aria-label="코드 복사">복사</button></div><pre><code class="language-sh">bao<span class="w"> </span>write<span class="w"> </span>auth/approle/role/app/secret-id-accessor/destroy<span class="w"> </span><span class="nv">secret_id_accessor</span><span class="o">=</span><span class="s2">"</span><span class="nv">$DESTROY_ACCESSOR</span><span class="s2">"</span>
+</code></pre></div>
+<p>폐기한 secret-id 원문으로 로그인을 시도한다. 실패를 확인하려는 요청이다.</p>
+<div class="code-block"><div class="code-head"><span>sh · 컨테이너 안에서 실행</span><button class="copy" type="button" aria-label="코드 복사">복사</button></div><pre><code class="language-sh">bao<span class="w"> </span>write<span class="w"> </span>auth/approle/login<span class="w"> </span><span class="nv">role_id</span><span class="o">=</span><span class="s2">"</span><span class="nv">$ROLE_ID</span><span class="s2">"</span><span class="w"> </span><span class="nv">secret_id</span><span class="o">=</span><span class="s2">"</span><span class="nv">$DESTROY_SECRET_ID</span><span class="s2">"</span>
+</code></pre></div>
+<p><code>invalid role or secret ID</code>가 나오면 폐기 후 로그인에 사용할 수 없는 상태와 대응한다. 이미 토큰을 발급받은 세션의 토큰을 회수하는 작업은 다음 절처럼 따로 다룬다.</p>
+<p>새 secret-id를 발급해도 이전 값이 자동으로 모두 없어지지는 않는다. 교체할 때는 어떤 accessor를 폐기할지 구별해야 한다. 특히 이 장의 1회용 값은 ‘잘 동작하는지 시험 로그인’ 한 번에도 소모된다. 시험에 쓴 secret-id를 실제 서비스가 다시 사용할 새 자격으로 전달하지 않는다.</p>
+<h2 id="8-다-쓴-토큰-회수하기">8. 다 쓴 토큰 회수하기</h2>
+<p>5절 마지막 성공 로그인에서 받은 APP_TOKEN은 그 발급 시각부터 최대 15분간 유효하다. 이번 절은 <strong>아직 유효한 토큰</strong>을 서비스가 스스로 회수하는 실험이다. 래핑·폐기 절을 읽는 동안 이미 만료됐다면, 다음 두 줄로 새 secret-id와 앱 토큰을 받은 뒤 이어 간다. 만료되지 않았다면 다시 발급할 필요는 없다.</p>
+<div class="code-block"><div class="code-head"><span>sh · 컨테이너 안에서 실행</span><button class="copy" type="button" aria-label="코드 복사">복사</button></div><pre><code class="language-sh"><span class="nv">SECRET_ID</span><span class="o">=</span><span class="k">$(</span>bao<span class="w"> </span>write<span class="w"> </span>-f<span class="w"> </span>-field<span class="o">=</span>secret_id<span class="w"> </span>auth/approle/role/app/secret-id<span class="k">)</span>
+<span class="nv">APP_TOKEN</span><span class="o">=</span><span class="k">$(</span>bao<span class="w"> </span>write<span class="w"> </span>-field<span class="o">=</span>token<span class="w"> </span>auth/approle/login<span class="w"> </span><span class="nv">role_id</span><span class="o">=</span><span class="nv">$ROLE_ID</span><span class="w"> </span><span class="nv">secret_id</span><span class="o">=</span><span class="nv">$SECRET_ID</span><span class="k">)</span>
+</code></pre></div>
+<p>앱 토큰으로 자기 회수를 요청한 다음 같은 토큰으로 비밀을 읽어 본다.</p>
+<p>웹으로 회수하려면 앱 토큰으로 로그인한 비공개 창에서 <code>write -f auth/token/revoke-self</code>를 실행한다. 아래 셸의 폐기 요청은 건너뛰고 같은 앱 토큰의 KV 조회가 거부되는지 확인한다.</p>
+<p><a class="figure-open" href="../assets/screenshots/04-app-revoke.png" target="_blank" rel="noopener"><img alt="앱 토큰으로 자기 회수 요청에 성공한 화면" src="../assets/screenshots/04-app-revoke.png" /><span class="screen-caption" aria-hidden="true">앱 토큰으로 자기 회수 요청에 성공한 화면</span><span>원본 크기로 보기 ↗</span></a></p>
+<div class="code-block"><div class="code-head"><span>sh · 컨테이너 안에서 실행</span><button class="copy" type="button" aria-label="코드 복사">복사</button></div><pre><code class="language-sh"><span class="nv">BAO_TOKEN</span><span class="o">=</span><span class="s2">"</span><span class="si">${</span><span class="nv">APP_TOKEN</span><span class="p">:?앱 토큰 필요</span><span class="si">}</span><span class="s2">"</span><span class="w"> </span>bao<span class="w"> </span>token<span class="w"> </span>revoke<span class="w"> </span>-self
+<span class="nv">BAO_TOKEN</span><span class="o">=</span><span class="s2">"</span><span class="si">${</span><span class="nv">APP_TOKEN</span><span class="p">:?앱 토큰 필요</span><span class="si">}</span><span class="s2">"</span><span class="w"> </span>bao<span class="w"> </span>kv<span class="w"> </span>get<span class="w"> </span>secret/app/db
+</code></pre></div>
+<p><code>-self</code>는 요청에 사용한 자기 토큰을 폐기한다. 뒤의 조회는 <code>permission denied</code>로 실패한다. secret-id를 새로 발급하는 작업, secret-id를 폐기하는 작업, 앱 토큰을 폐기하는 작업의 대상이 모두 다르다는 점을 확인한다.</p>
+<p>AppRole 토큰에도 이 기본 설정에서는 default 정책이 붙어 자기 회수가 허용된다. 역할에 <code>token_no_default_policy=true</code>를 설정하면 default가 빠진다. 그런 구성을 쓴다면 서비스 정책에 <code>auth/token/revoke-self</code> 경로의 <code>update</code> 권한을 직접 넣어야 한다. 지금 실습에서 역할 설정을 바꿀 필요는 없다.</p>
+<h2 id="9-정리">9. 정리</h2>
+<p>컨테이너 셸을 종료하고 호스트 PowerShell에서 정리한다.</p>
+<div class="code-block"><div class="code-head"><span>sh · 컨테이너 안에서 실행</span><button class="copy" type="button" aria-label="코드 복사">복사</button></div><pre><code class="language-sh"><span class="nb">exit</span>
+</code></pre></div>
+<p>웹 UI를 켰다면 실습 값을 입력한 웹 콘솔에 <code>clearall</code>을 입력해 출력과 명령 기록을 비우고 실습 탭을 닫는다. 04장 폴더의 같은 PowerShell에서 먼저 프록시를 제거하고 포트 변수를 지운다. CLI만 썼다면 바로 다음 <code>down</code>으로 간다.</p>
+<div class="code-block"><div class="code-head"><span>PowerShell · 호스트에서 실행</span><button class="copy" type="button" aria-label="코드 복사">복사</button></div><pre><code class="language-powershell"><span class="n">docker</span> <span class="n">compose</span> <span class="o">-f</span> <span class="n">compose</span><span class="p">.</span><span class="n">yaml</span> <span class="o">-f</span> <span class="p">../</span><span class="n">compose</span><span class="p">.</span><span class="n">web-dev</span><span class="p">.</span><span class="n">yaml</span> <span class="nb">rm </span><span class="n">-s</span> <span class="o">-f</span> <span class="n">web-ui</span>
+<span class="nb">Remove-Item</span> <span class="n">Env</span><span class="p">:</span><span class="n">OPENBAO_STUDY_UI_PORT</span>
+</code></pre></div>
+<div class="code-block"><div class="code-head"><span>PowerShell · 호스트에서 실행</span><button class="copy" type="button" aria-label="코드 복사">복사</button></div><pre><code class="language-powershell"><span class="n">docker</span> <span class="n">compose</span> <span class="n">down</span> <span class="n">-v</span>
+<span class="nb">cd </span><span class="p">..</span>
+</code></pre></div>
+<p>이 장의 dev 서버가 종료되면 남은 secret-id와 앱 토큰을 포함한 서버 상태도 사라진다. 별도로 적어 둔 자격증명 메모도 정리한다.</p>
+<p><a href="00-setup.html#5-정리-방법">00장의 정리 방법</a>으로 이 장의 자원을 확인한다. 05장은 여기서 만든 토큰을 이어 쓰지 않고 새 서버에서 Agent용 인증 자료를 준비한다.</p>
+<h3 id="화면과-실행-예시의-근거">화면과 실행 예시의 근거</h3>
+<p>화면 조작은 OpenBao <strong>v2.7.2</strong> 소스에서 확인했다. 인증 방식 목록에서 마운트를 추가하고, 역할·로그인은 웹 콘솔 명령으로 요청한다. <a href="https://github.com/openbao/openbao/blob/v2.7.2/ui/app/templates/vault/cluster/access/methods.hbs">인증 방식 목록</a> · <a href="https://github.com/openbao/openbao/blob/v2.7.2/ui/app/templates/components/mount-backend-form.hbs">마운트 폼</a> · <a href="https://github.com/openbao/openbao/blob/v2.7.2/ui/app/helpers/supported-auth-backends.js">로그인 폼의 지원 방식</a> · <a href="https://github.com/openbao/openbao/blob/v2.7.2/ui/app/lib/console-helpers.ts">웹 콘솔의 명령·응답 처리</a></p>
+<p>2026-12-02 격리한 04장 서버에서 웹으로 인증 방식을 켜고 역할을 만들었다. 웹 콘솔에서 로그인해 받은 앱 토큰으로 셸에서 비밀을 읽었고, 같은 secret-id로 재로그인했을 때 거부되는 것을 확인했다. <strong>Tools → Lookup</strong> 뒤에 같은 래핑 토큰으로 <strong>Unwrap</strong>이 성공했고, 셸에서 다시 풀면 거부됐다. <a href="https://github.com/openbao/openbao/blob/v2.7.2/ui/app/templates/components/tool-lookup.hbs">Lookup 화면</a> · <a href="https://github.com/openbao/openbao/blob/v2.7.2/ui/app/templates/components/tool-unwrap.hbs">Unwrap 화면</a> · <a href="docs-verification.html">검증 기록</a></p>
+<h2 id="10-확인-질문">10. 확인 질문</h2>
+<p>직접 답을 생각한 뒤 해설을 펼쳐 확인한다.</p>
+<ol>
+<li>role-id와 secret-id 중 무엇을 더 짧게 관리해야 하는가? 이유는?</li>
+</ol>
+<details>
+<summary>해설</summary>
+<p>secret-id는 로그인 비밀이므로 수명과 사용 횟수를 짧게 제한한다. role-id는 역할 식별자이고 그 값 하나만으로 이 구성에 로그인할 수는 없다. 그렇다고 불필요하게 공개할 이유는 없다. 이 장은 secret-id를 발급 후 10분, 로그인 1회로 제한했고 성공 후 받은 앱 토큰은 별도의 최대 15분 수명을 가졌다.</p>
+</details>
+<ol start="2">
+<li>래핑 토큰을 받았는데 <code>unwrap</code>이 실패했다면 무엇을 의심하고 무엇을 해야 하는가?</li>
+</ol>
+<details>
+<summary>해설</summary>
+<p>만료, 이미 소비한 토큰의 재사용, 잘못 복사한 값, 다른 서버에 대한 요청, 예상하지 못한 선소비 등을 확인한다. 오류만으로 가로채기라고 단정하지 않는다. 수신자가 응답을 받지 못했고 소비 경위도 확인되지 않으면 발급 담당자와 해당 secret-id를 식별해 폐기하고 새로 전달한다. 래핑 토큰은 서버에서 원 응답을 한 번 꺼내는 수단이며 secret-id나 비밀 조회용 앱 토큰과 다르다.</p>
+</details>
+<ol start="3">
+<li>secret-id를 새로 발급하면 이전 secret-id는 어떻게 되는가?</li>
+</ol>
+<details>
+<summary>해설</summary>
+<p>새 발급만으로 이전 값이 모두 폐기되지는 않는다. 이전 값은 자기 TTL 만료, 사용 횟수 소진, accessor를 통한 폐기 같은 조건에 따라 무효가 된다. 1회용 secret-id는 시험 로그인에서도 소모되므로 실제 서비스에 다시 쓰게 할 수 없다. 이미 로그인해 받은 앱 토큰의 수명과 회수도 별도로 관리한다.</p>
+</details></article><nav class="pager" aria-label="장 이동"><a class="prev" href="03-policies-and-tokens.html"><small>이전</small>03. 정책과 토큰</a><a class="next" href="05-agent.html"><small>다음</small>05. Agent로 비밀값을 파일로 전달하기</a></nav><footer>명령은 표시된 실행 위치에서 한 단계씩 진행한다. 출력의 시각·해시·IP는 환경에 따라 달라질 수 있다.</footer></main>
+<aside class="chapter-toc" aria-label="이 장의 목차"><p>이 장에서</p><div class="toc">
+<ul>
+<li><a href="#1-알아-둘-개념">1. 알아 둘 개념</a></li>
+<li><a href="#2-준비">2. 준비</a></li>
+<li><a href="#3-approle-역할-만들기">3. AppRole 역할 만들기</a></li>
+<li><a href="#4-role-id와-secret-id-받기">4. role-id와 secret-id 받기</a></li>
+<li><a href="#5-로그인하고-받은-토큰-쓰기">5. 로그인하고 받은 토큰 쓰기</a></li>
+<li><a href="#6-응답-래핑으로-secret-id-전달하기">6. 응답 래핑으로 secret-id 전달하기</a></li>
+<li><a href="#7-secret-id-목록-보기와-폐기">7. secret-id 목록 보기와 폐기</a></li>
+<li><a href="#8-다-쓴-토큰-회수하기">8. 다 쓴 토큰 회수하기</a></li>
+<li><a href="#9-정리">9. 정리</a><ul>
+<li><a href="#화면과-실행-예시의-근거">화면과 실행 예시의 근거</a></li>
+</ul>
+</li>
+<li><a href="#10-확인-질문">10. 확인 질문</a></li>
+</ul>
+</div>
+</aside></div>
+<dialog id="search-dialog" aria-labelledby="search-title"><div class="search-heading"><h2 id="search-title">책 전체에서 찾기</h2><button id="search-close" type="button" aria-label="검색 닫기">닫기</button></div><label for="search-input">명령, 용어, 오류 메시지</label><input id="search-input" type="search" autocomplete="off" placeholder="예: secret-id, 봉인, permission denied"><p id="search-status" role="status">두 글자 이상 입력한다.</p><ol id="search-results"></ol></dialog>
+</body></html>
